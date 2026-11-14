@@ -37,6 +37,7 @@ Source: "F:\Binji Player\mpv.exe"; DestDir: "{app}"; DestName: "SoloPlayer.exe";
 Source: "F:\Binji Player\mpv.exe"; DestDir: "{app}"; DestName: "mpv.exe"; Flags: ignoreversion
 Source: "F:\Binji Player\mpv.com"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\d3dcompiler_43.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "F:\Binji Player\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\installer\mpv-icon.ico"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "F:\Binji Player\portable_config\*"; DestDir: "{app}\portable_config"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "cache\shader_*,watch_later\*"
