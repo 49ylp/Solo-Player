@@ -1,0 +1,21 @@
+# Binaries (>100MB exceeds GitHub upload limits; downloaded via updater or releases)
+mpv.exe
+d3dcompiler_43.dll
+
+# Runtime caches and state
+portable_config/cache/*
+!portable_config/cache/.gitkeep
+portable_config/watch_later/*
+!portable_config/watch_later/.gitkeep
+portable_config/script-opts/audio_mixer_profiles.json
+portable_config/script-opts/controls_hidden.json
+
+# Screenshots & logs
+screenshots/*
+!screenshots/.gitkeep
+*.log
+
+# System files
+Thumbs.db
+desktop.ini
+.DS_Store
