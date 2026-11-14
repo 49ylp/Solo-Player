@@ -49,13 +49,19 @@ Solo Player is a modern, lightweight, and portable media player for Windows powe
 
 Solo Player is completely portable—no registry entries or installer required.
 
-### Option 1: Quick Automatic Setup (Recommended)
-1. Download or clone this repository to your preferred location (e.g., `D:\Solo Player` or `C:\Solo Player`).
-2. Run **`updater.bat`** in the root directory.
-3. The script will automatically download the latest 64-bit `mpv.exe` binary and required runtime dependencies into your folder.
-4. Launch **`mpv.exe`** and start playing your media!
+### Option 1: Direct Download (Plug & Play - Recommended)
+1. Go to the [Releases](https://github.com/49ylp/Solo-Player/releases/latest) section of this repository.
+2. Download **`Solo-Player-v1.0.0-windows-x64.zip`**.
+3. Extract the ZIP archive anywhere on your machine.
+4. Launch **`mpv.exe`** directly—everything is pre-configured and ready to use!
 
-### Option 2: Manual Setup
+### Option 2: Automatic Updater (via Source Code)
+1. Clone or download this repository.
+2. Run **`updater.bat`** in the root directory.
+3. The script will automatically fetch the latest official 64-bit `mpv.exe` binary into your folder.
+4. Launch **`mpv.exe`**.
+
+### Option 3: Manual Binary Download
 1. Download the latest Windows `mpv` 64-bit portable build from the [mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases) (or [mpv.io](https://mpv.io)).
 2. Extract `mpv.exe`, `mpv.com`, and `d3dcompiler_43.dll` into the root directory of this repository (alongside the `portable_config` folder).
 3. Ensure the folder structure matches:
