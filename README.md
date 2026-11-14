@@ -45,21 +45,24 @@ Solo Player is a modern, lightweight, and portable media player for Windows powe
 
 ---
 
-## Download & Setup
+## Download & Installation
 
-Solo Player is completely portable—no registry entries or installer required.
+Choose your preferred way to get Solo Player:
 
-### Option 1: Direct Download (Plug & Play - Recommended)
-1. Go to the [Releases](https://github.com/49ylp/Solo-Player/releases/latest) section of this repository.
-2. Download **`Solo-Player-v1.0.0-windows-x64.zip`**.
-3. Extract the ZIP archive anywhere on your machine.
-4. Launch **`mpv.exe`** directly—everything is pre-configured and ready to use!
+### Option 1: Windows Installer EXE (Recommended)
+1. Download **`Solo-Player-Setup.exe`** directly from the [Latest Releases](https://github.com/49ylp/Solo-Player/releases/latest).
+2. Run the installer wizard.
+3. It sets up Start Menu & Desktop shortcuts, registers media file associations (.mp4, .mkv, .avi, etc.), adds "Play with Solo Player" to your right-click context menu, and includes a full uninstaller in Windows Settings.
 
-### Option 2: Automatic Updater (via Source Code)
+### Option 2: Standalone Portable ZIP (No Install Required)
+1. Download **`Solo-Player-v1.0.0-windows-x64.zip`** from [Latest Releases](https://github.com/49ylp/Solo-Player/releases/latest).
+2. Extract the archive anywhere on your drive or USB stick.
+3. Launch **`mpv.exe`** directly—fully self-contained with all scripts, fonts, and dark theme pre-configured.
+
+### Option 3: Automatic Setup from Source
 1. Clone or download this repository.
-2. Run **`updater.bat`** in the root directory.
-3. The script will automatically fetch the latest official 64-bit `mpv.exe` binary into your folder.
-4. Launch **`mpv.exe`**.
+2. Run **`updater.bat`** in the root directory to fetch the official 64-bit runtime binaries.
+3. Launch **`mpv.exe`**.
 
 ### Option 3: Manual Binary Download
 1. Download the latest Windows `mpv` 64-bit portable build from the [mpv-winbuild-cmake releases](https://github.com/shinchiro/mpv-winbuild-cmake/releases) (or [mpv.io](https://mpv.io)).
