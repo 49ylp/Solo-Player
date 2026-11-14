@@ -1,6 +1,7 @@
 # Binaries (>100MB exceeds GitHub upload limits; downloaded via updater or releases)
 mpv.exe
 d3dcompiler_43.dll
+vulkan-1.dll
 
 # Runtime caches and state
 portable_config/cache/*
