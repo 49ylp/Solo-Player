@@ -1,6 +1,6 @@
 # Solo Player
 
-Solo Player is a modern, lightweight, and portable media player for Windows powered by **mpv** and enhanced with a Stremio-inspired dark glassmorphism interface (**uosc**). Designed for creators, editors, gamers, and media enthusiasts who demand seamless multi-track audio control, minimalist aesthetics, and responsive playback performance.
+Solo Player is a modern, lightweight, and portable media player for Windows powered by **mpv** and enhanced with dark glassmorphism interface (**uosc**). Designed for creators, editors, gamers, and media enthusiasts who demand seamless multi-track audio control, minimalist aesthetics, and responsive playback performance.
 
 ---
 
