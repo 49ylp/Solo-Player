@@ -17,8 +17,8 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
-SetupIconFile=F:\Binji Player\installer\mpv-icon.ico
-UninstallDisplayIcon={app}\installer\mpv-icon.ico
+SetupIconFile=F:\Binji Player\installer\icon.ico
+UninstallDisplayIcon={app}\installer\icon.ico
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64
 DisableDirPage=no
@@ -34,38 +34,36 @@ Name: "fileassoc"; Description: "Associate with common media formats (MP4, MKV, 
 
 [Files]
 Source: "F:\Binji Player\mpv.exe"; DestDir: "{app}"; DestName: "SoloPlayer.exe"; Flags: ignoreversion
-Source: "F:\Binji Player\mpv.exe"; DestDir: "{app}"; DestName: "mpv.exe"; Flags: ignoreversion
-Source: "F:\Binji Player\mpv.com"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\d3dcompiler_43.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\Binji Player\installer\mpv-icon.ico"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "F:\Binji Player\installer\icon.ico"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "F:\Binji Player\portable_config\*"; DestDir: "{app}\portable_config"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "cache\shader_*,watch_later\*"
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\installer\mpv-icon.ico"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\installer\icon.ico"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\installer\mpv-icon.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\installer\icon.ico"; Tasks: desktopicon
 
 [Registry]
 ; Context menu for folders
 Root: HKA; Subkey: "Software\Classes\Directory\shell\SoloPlayer"; ValueType: string; ValueData: "Play with Solo Player"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\Directory\shell\SoloPlayer"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\installer\mpv-icon.ico"""; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\SoloPlayer"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\installer\icon.ico"""; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\SoloPlayer\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
 
 ; Context menu for video files
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\SoloPlayer"; ValueType: string; ValueData: "Play with Solo Player"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\SoloPlayer"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\installer\mpv-icon.ico"""; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\SoloPlayer"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\installer\icon.ico"""; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\SoloPlayer\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
 
 ; Context menu for audio files
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\SoloPlayer"; ValueType: string; ValueData: "Play with Solo Player"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\SoloPlayer"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\installer\mpv-icon.ico"""; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\SoloPlayer"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\installer\icon.ico"""; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\SoloPlayer\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
 
 ; SoloPlayer.AssocFile ProgID
 Root: HKA; Subkey: "Software\Classes\SoloPlayer.AssocFile"; ValueType: string; ValueData: "Solo Player Media File"; Flags: uninsdeletekey; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SoloPlayer.AssocFile\DefaultIcon"; ValueType: string; ValueData: "{app}\installer\mpv-icon.ico,0"; Flags: uninsdeletekey; Tasks: fileassoc
+Root: HKA; Subkey: "Software\Classes\SoloPlayer.AssocFile\DefaultIcon"; ValueType: string; ValueData: "{app}\installer\icon.ico,0"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\SoloPlayer.AssocFile\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: fileassoc
 
 ; File Associations

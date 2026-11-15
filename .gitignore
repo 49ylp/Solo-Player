@@ -1,7 +1,10 @@
-# Binaries (>100MB exceeds GitHub upload limits; downloaded via updater or releases)
+# Binaries and local tools
 mpv.exe
+SoloPlayer.exe
 d3dcompiler_43.dll
 vulkan-1.dll
+push_to_github.bat
+*.exe
 
 # Runtime caches and state
 portable_config/cache/*
