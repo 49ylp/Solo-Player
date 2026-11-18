@@ -27,6 +27,7 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 - **Picture-in-Picture (PiP)**: Instant pinned borderless mini-player (`P` or `Alt+P`).
 - **Sleep Timer**: Predefined auto-exit countdown timer (`Alt+T`).
 - **Loop Cycle**: Single key (`l`) to cycle through Off → Loop Playlist → Loop File.
+- **Video Rotator**: Rotate video 90° clockwise in 4 steps (Right → Down → Left → Normal) or right-click to reset back to original (`r` / `Alt+R`).
 - **Speed Control**: Smooth 0.5x to 2.0x playback speed slider.
 - **Hover Thumbnails**: Instant seek-bar video frame previews.
 
@@ -61,6 +62,8 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 | `P` / `Alt + P` | Picture-in-Picture |
 | `Alt + T` | Sleep Timer |
 | `l` | Cycle loop mode |
+| `r` | Rotate video 90° clockwise |
+| `Alt + R` | Reset video rotation (0°) |
 | `[` / `]` | Speed down / up by 0.1x |
 | `Backspace` | Reset speed to 1.0x |
 | `q` | Quit |

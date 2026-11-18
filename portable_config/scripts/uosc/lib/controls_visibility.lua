@@ -3,6 +3,7 @@ local CUSTOM_LABELS = {
 	['button:loop_cycle'] = 'Loop / Repeat',
 	['button:audio_mixer'] = 'Audio Mixer',
 	['button:pip_toggle'] = 'Picture-in-Picture',
+	['button:rotator'] = 'Video Rotation',
 	['button:sleep_timer'] = 'Sleep Timer',
 	speed = 'Playback Speed Slider',
 	volume = 'Volume Bar',

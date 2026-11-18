@@ -20,6 +20,8 @@ function Button:init(id, props)
 	self.is_clickable = true
 	---@type fun()|nil
 	self.on_click = props.on_click
+	---@type fun()|nil
+	self.on_secondary_click = props.on_secondary_click
 	Element.init(self, id, props)
 end
 
@@ -32,11 +34,18 @@ function Button:handle_cursor_click()
 	-- than picks up this click event we are in right now, and instantly closes itself.
 	mp.add_timeout(0.01, self.on_click)
 end
+function Button:handle_cursor_secondary_click()
+	if not self.on_secondary_click or not self.is_clickable then return end
+	mp.add_timeout(0.01, self.on_secondary_click)
+end
 
 function Button:render()
 	local visibility = self:get_visibility()
 	if visibility <= 0 then return end
 	cursor:zone('primary_click', self, function() self:handle_cursor_click() end)
+	if self.on_secondary_click then
+		cursor:zone('secondary_click', self, function() self:handle_cursor_secondary_click() end)
+	end
 
 	local ass = assdraw.ass_new()
 	local is_clickable = self.is_clickable and self.on_click ~= nil
