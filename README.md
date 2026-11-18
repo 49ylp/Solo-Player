@@ -20,6 +20,7 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 ### Interactive Timer & Controls
 - **Click-to-Toggle Time Format**: Click timestamps to switch between total duration (e.g., `10:45`) and countdown/remaining time (e.g., `-08:15`).
 - **Instant Replay**: Clicking play when a video finishes immediately rewinds and replays from the start.
+- **Single Instance**: Opening any new media file automatically switches playback in the existing player window and brings it to focus, replacing the previous clip instead of opening a new window.
 - **Customizable Buttons**: Easily show or hide control bar buttons (Subtitles, Sleep Timer, Playlist, etc.) directly from the menu.
 - **Compact Volume Slider**: Unobtrusive horizontal volume control positioned in the bottom-right corner.
 
