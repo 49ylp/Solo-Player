@@ -5,6 +5,7 @@ d3dcompiler_43.dll
 vulkan-1.dll
 push_to_github.bat
 *.exe
+*.zip
 
 # Runtime caches and state
 portable_config/cache/*
@@ -13,6 +14,7 @@ portable_config/watch_later/*
 !portable_config/watch_later/.gitkeep
 portable_config/script-opts/audio_mixer_profiles.json
 portable_config/script-opts/controls_hidden.json
+portable_config/script-opts/seek_step.json
 
 # Screenshots & logs
 screenshots/*

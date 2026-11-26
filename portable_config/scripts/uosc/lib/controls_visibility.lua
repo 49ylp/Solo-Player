@@ -1,5 +1,12 @@
 local CUSTOM_LABELS = {
 	menu = 'Menu Button',
+	prev = 'Previous Track / File',
+	['button:frame_back'] = 'Step Backward (Frame)',
+	['button:seek_back'] = 'Seek Backward (Seconds)',
+	['play-pause'] = 'Play / Pause',
+	['button:seek_forward'] = 'Seek Forward (Seconds)',
+	['button:frame_forward'] = 'Step Forward (Frame)',
+	next = 'Next Track / File',
 	['button:loop_cycle'] = 'Loop / Repeat',
 	['button:audio_mixer'] = 'Audio Mixer',
 	['button:pip_toggle'] = 'Picture-in-Picture',
@@ -7,6 +14,9 @@ local CUSTOM_LABELS = {
 	['button:sleep_timer'] = 'Sleep Timer',
 	speed = 'Playback Speed Slider',
 	volume = 'Volume Bar',
+	subtitles = 'Subtitles Menu',
+	items = 'Playlist / File Browser',
+	fullscreen = 'Fullscreen Toggle',
 }
 
 local controls_visibility = {
@@ -18,16 +28,29 @@ function controls_visibility:load()
 	self.hidden = {}
 	if not self.state_file then return end
 	local f = io.open(self.state_file, 'r')
-	if not f then return end
-	local raw = f:read('*a')
-	f:close()
-	local parsed = raw and raw ~= '' and utils.parse_json(raw) or nil
-	if type(parsed) == 'table' then
-		for k, v in pairs(parsed) do
-			if type(k) == 'string' and v == true then
-				self.hidden[k] = true
+	if f then
+		local raw = f:read('*a')
+		f:close()
+		local parsed = raw and raw ~= '' and utils.parse_json(raw) or nil
+		if type(parsed) == 'table' then
+			for k, v in pairs(parsed) do
+				if type(k) == 'string' then
+					if v == true then
+						self.hidden[k] = true
+					elseif v == false then
+						self.hidden[k] = false
+					end
+				end
 			end
 		end
+	end
+
+	-- By default, if seek buttons are enabled and user hasn't explicitly set prev/next, hide prev/next
+	if self.hidden['prev'] == nil and self.hidden['button:seek_back'] ~= true then
+		self.hidden['prev'] = true
+	end
+	if self.hidden['next'] == nil and self.hidden['button:seek_forward'] ~= true then
+		self.hidden['next'] = true
 	end
 end
 
@@ -38,7 +61,13 @@ function controls_visibility:save()
 		msg.warn('Failed to save hidden controls: ' .. tostring(err))
 		return
 	end
-	local payload = next(self.hidden) ~= nil and utils.format_json(self.hidden) or '{}'
+	local to_save = {}
+	for k, v in pairs(self.hidden) do
+		if v == true or v == false then
+			to_save[k] = v
+		end
+	end
+	local payload = next(to_save) ~= nil and utils.format_json(to_save) or '{}'
 	f:write(payload or '{}')
 	f:close()
 end
@@ -62,17 +91,35 @@ end
 ---@param id string
 function controls_visibility:toggle(id)
 	if not id or id == '' then return end
-	if self.hidden[id] then
-		self.hidden[id] = nil
+	if self:is_hidden(id) then
+		self.hidden[id] = false
 	else
 		self.hidden[id] = true
 	end
+
+	-- If seek buttons are toggled, synchronize prev and next automatically:
+	-- When seek buttons are shown, prev/next are hidden in their place.
+	-- When seek buttons are both hidden, prev/next re-appear.
+	if id == 'button:seek_back' or id == 'button:seek_forward' then
+		local seek_active = not self:is_hidden('button:seek_back') or not self:is_hidden('button:seek_forward')
+		if seek_active then
+			if self.hidden['prev'] ~= false then self.hidden['prev'] = true end
+			if self.hidden['next'] ~= false then self.hidden['next'] = true end
+		else
+			if self.hidden['prev'] == true then self.hidden['prev'] = false end
+			if self.hidden['next'] == true then self.hidden['next'] = false end
+		end
+	end
+
 	self:save()
 	self:apply()
 end
 
 function controls_visibility:reset()
-	self.hidden = {}
+	self.hidden = {
+		prev = true,
+		next = true,
+	}
 	self:save()
 	self:apply()
 end

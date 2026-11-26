@@ -18,10 +18,12 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 - **Persistent Volume & Track Memory**: Automatically preserves track selections and individual volume levels across video repeats, playlist navigation, and new clips.
 
 ### Interactive Timer & Controls
+- **Configurable Seek Buttons**: Jump backward and forward by seconds. Right-click either seek button to choose jump duration: 5s, 10s, 15s, 20s, 25s, 30s, or 60s (persisted across sessions).
+- **Frame-by-Frame Stepping**: Dedicated buttons to step backward or forward by a single frame.
 - **Click-to-Toggle Time Format**: Click timestamps to switch between total duration (e.g., `10:45`) and countdown/remaining time (e.g., `-08:15`).
 - **Instant Replay**: Clicking play when a video finishes immediately rewinds and replays from the start.
 - **Single Instance**: Opening any new media file automatically switches playback in the existing player window and brings it to focus, replacing the previous clip instead of opening a new window.
-- **Customizable Buttons**: Easily show or hide control bar buttons (Subtitles, Sleep Timer, Playlist, etc.) directly from the menu.
+- **Customizable Buttons**: Easily show or hide control bar buttons (Seek, Frame Step, Subtitles, Sleep Timer, Playlist, etc.) directly from the menu.
 - **Compact Volume Slider**: Unobtrusive horizontal volume control positioned in the bottom-right corner.
 
 ### Built-In Tools
@@ -55,8 +57,9 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 | `Right Click` | Context menu at cursor |
 | `Space` / `p` | Play / Pause |
 | `f` / `Esc` | Fullscreen toggle / exit |
-| `Left` / `Right` | Seek backward / forward 5s |
+| `Left` / `Right` | Seek backward / forward by active step (default 5s) |
 | `Shift + Left` / `Right` | Seek backward / forward 30s |
+| `.` / `,` | Step forward / backward 1 frame |
 | `Up` / `Down` | Volume up / down 5% |
 | `Wheel Up` / `Down` | Volume up / down 2% |
 | `m` / `Alt + A` | Audio Mixer |
