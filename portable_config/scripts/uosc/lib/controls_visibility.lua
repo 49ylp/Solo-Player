@@ -164,6 +164,19 @@ function controls_visibility:build_menu_items()
 		}
 	end
 
+	do
+		local hidden = self:is_hidden('button:updater')
+		if hidden then hidden_count = hidden_count + 1 end
+		items[#items + 1] = {
+			title = CUSTOM_LABELS['button:updater'] or 'Updates & Auto-Update',
+			icon = hidden and 'check_box_outline_blank' or 'check_box',
+			active = not hidden,
+			hint = hidden and 'Hidden' or 'Shown',
+			value = 'button:updater',
+			keep_open = true,
+		}
+	end
+
 	if #items > 0 then
 		items[#items].separator = true
 	end

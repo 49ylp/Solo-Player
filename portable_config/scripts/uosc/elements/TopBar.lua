@@ -33,7 +33,33 @@ function TopBar:init()
 	local close = {icon = 'close', hover_bg = '2311e8', hover_fg = 'ffffff', command = function() mp.command('quit') end}
 	local max = {icon = 'crop_square', command = maximized_command}
 	local min = {icon = 'minimize', command = function() mp.command('cycle window-minimized') end}
-	self.buttons = options.top_bar_controls == 'left' and {close, max, min} or {min, max, close}
+	local updater_btn = {
+		id = 'button:updater',
+		icon = 'system_update_alt',
+		active = false,
+		badge = nil,
+		tooltip = 'Updates | Right-click: Check Now',
+		command = function() mp.command('script-binding updater/open-menu') end,
+		secondary_command = function() mp.command('script-binding updater/check-now') end,
+	}
+
+	local function sync_updater_btn(data)
+		if not data then return end
+		if data.icon then updater_btn.icon = data.icon end
+		updater_btn.active = (data.active == true)
+		updater_btn.badge = data.badge
+		if data.tooltip then updater_btn.tooltip = data.tooltip end
+		if data.command then updater_btn.command = function() execute_command(data.command) end end
+		if data.secondary_command then updater_btn.secondary_command = function() execute_command(data.secondary_command) end end
+		request_render()
+	end
+	sync_updater_btn(buttons:get('updater'))
+	self:register_disposer(buttons:subscribe('updater', sync_updater_btn))
+
+	self.base_buttons = {close = close, max = max, min = min, updater = updater_btn}
+	self.buttons = options.top_bar_controls == 'left'
+		and {close, max, min, updater_btn}
+		or {updater_btn, min, max, close}
 
 	self:register_observers()
 	self:decide_enabled()
@@ -233,23 +259,37 @@ function TopBar:render()
 
 	-- Window controls
 	if options.top_bar_controls then
+		local visible_buttons = {}
+		for _, button in ipairs(self.buttons) do
+			if not (button.id and controls_visibility and controls_visibility:is_hidden(button.id)) then
+				visible_buttons[#visible_buttons + 1] = button
+			end
+		end
+
 		local is_left, button_ax = options.top_bar_controls == 'left', 0
 		if is_left then
 			button_ax = ax
-			ax = self.size * #self.buttons
+			ax = self.size * #visible_buttons
 		else
-			button_ax = bx - self.size * #self.buttons
+			button_ax = bx - self.size * #visible_buttons
 			bx = button_ax
 		end
 
-		for _, button in ipairs(self.buttons) do
+		for _, button in ipairs(visible_buttons) do
 			local rect = {ax = button_ax, ay = ay, bx = button_ax + self.size, by = by}
 			local is_hover = get_point_to_rectangle_proximity(cursor, rect) <= 0
-			local opacity = is_hover and 1 or config.opacity.controls
-			local button_fg = is_hover and (button.hover_fg or bg) or fg
-			local button_bg = is_hover and (button.hover_bg or fg) or bg
+			local is_active = button.active == true
+			local opacity = (is_hover or is_active) and 1 or config.opacity.controls
+			local button_fg = (is_hover or is_active) and (button.hover_fg or bg) or fg
+			local button_bg = (is_hover or is_active) and (button.hover_bg or fg) or bg
 
 			cursor:zone('primary_click', rect, button.command)
+			if button.secondary_command then
+				cursor:zone('secondary_click', rect, button.secondary_command)
+			end
+			if is_hover and button.tooltip then
+				ass:tooltip(rect, button.tooltip)
+			end
 
 			local bg_size = self.size - margin
 			local bg_ax, bg_ay = rect.ax + (is_left and margin or 0), rect.ay + margin
@@ -265,6 +305,13 @@ function TopBar:render()
 				opacity = visibility,
 				border = options.text_border * state.scale,
 			})
+
+			if button.badge then
+				local b_font = round(bg_size * 0.34)
+				ass:txt(bg_bx - 2, bg_ay + 1, 9, tostring(button.badge), {
+					size = b_font, bold = true, color = fgt, border = 1, border_color = bg, opacity = visibility,
+				})
+			end
 
 			button_ax = button_ax + self.size
 		end

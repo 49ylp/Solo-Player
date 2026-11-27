@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -10,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Forms.Integration;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shell;
 using Microsoft.Win32;
 using SoloEditor.Models;
 using SoloEditor.Services;
@@ -30,8 +30,12 @@ namespace SoloEditor.UI
         private OverlayCanvasWindow _overlayWindow;
         private TimelineControl _timeline;
 
+        private Border _outerWindowBorder;
+        private Button _btnMaxRestore;
         private TextBlock _lblHeaderInfo;
+        private TextBlock _lblSourceMetaCard;
         private TextBlock _lblTimeDisplay;
+        private TextBlock _lblOutDuration;
         private Button _btnPlayPause;
         private CheckBox _chkPreviewEdits;
 
@@ -85,21 +89,31 @@ namespace SoloEditor.UI
             _inputFilePath = filePath;
             _initialStartSec = startSec;
 
-            Title = "Solo Editor — Video & Multi-Track Editor";
-            Width = 1280;
-            Height = 820;
-            MinWidth = 1020;
-            MinHeight = 660;
+            Title = "Solo Editor";
+            Width = 1360;
+            Height = 860;
+            MinWidth = 1040;
+            MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            Background = DarkTheme.BgWindow;
+            DarkTheme.ApplyBorderlessChrome(this, 40);
 
-            BuildSkeletonUi();
+            BuildAfterEffectsWorkspace();
 
             Loaded += async (s, e) => await InitializeAsync();
             LocationChanged += (s, e) => SyncOverlayPosition();
             SizeChanged += (s, e) => SyncOverlayPosition();
             StateChanged += (s, e) =>
             {
+                if (_outerWindowBorder != null)
+                {
+                    _outerWindowBorder.Margin = WindowState == WindowState.Maximized
+                        ? new Thickness(6)
+                        : new Thickness(0);
+                }
+                if (_btnMaxRestore != null)
+                {
+                    _btnMaxRestore.Content = WindowState == WindowState.Maximized ? "❐" : "▢";
+                }
                 if (_overlayWindow != null)
                 {
                     _overlayWindow.Visibility = WindowState == WindowState.Minimized ? Visibility.Hidden : Visibility.Visible;
@@ -114,219 +128,186 @@ namespace SoloEditor.UI
             PreviewKeyDown += OnMainKeyDown;
         }
 
-        private void BuildSkeletonUi()
+        private Button MakeTopToolBtn(string label, string tooltip, bool accent = false, bool danger = false)
         {
-            var root = new Grid();
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(50) }); // Top bar
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Preview + Sidebar
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(148) }); // Bottom Timeline
+            var b = DarkTheme.MakeButton(label, accent, danger);
+            b.ToolTip = tooltip;
+            b.Margin = new Thickness(0, 0, 4, 0);
+            b.Padding = new Thickness(8, 3, 8, 3);
+            b.FontSize = 11;
+            WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+            return b;
+        }
 
-            // --- TOP BAR ---
-            var topBorder = new Border
+        private void BuildAfterEffectsWorkspace()
+        {
+            _outerWindowBorder = new Border
             {
-                Background = DarkTheme.BgPanel,
+                Background = DarkTheme.BgWindow,
+                BorderBrush = DarkTheme.BorderBrush,
+                BorderThickness = new Thickness(1)
+            };
+
+            var root = new Grid();
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) }); // Custom Solo Player Top Bar + AE Toolbar
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 260 }); // 3-column AE workspace
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(4) });  // Horizontal GridSplitter
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(220), MinHeight = 140 }); // AE Multi-Layer Timeline
+
+            // --- 1. CUSTOM BORDERLESS TOP BAR (SOLO PLAYER STYLE + AE TOOLS) ---
+            var topBar = new Border
+            {
+                Background = DarkTheme.BgHeader,
                 BorderBrush = DarkTheme.BorderBrush,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(14, 0, 14, 0)
+                Padding = new Thickness(10, 0, 6, 0)
             };
-            var topGrid = new Grid();
-            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var topDock = new DockPanel();
 
-            var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var badge = new Border
+            // Left: Brand + Composition Name
+            var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            var logoPill = new Border
             {
                 Background = DarkTheme.Accent,
                 CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(8, 3, 8, 3),
-                Margin = new Thickness(0, 0, 10, 0),
-                Child = new TextBlock { Text = "SOLO EDITOR", Foreground = System.Windows.Media.Brushes.White, FontWeight = FontWeights.Bold, FontSize = 11 }
+                Width = 22,
+                Height = 22,
+                Margin = new Thickness(0, 0, 8, 0),
+                Child = new TextBlock
+                {
+                    Text = "▶",
+                    Foreground = Brushes.White,
+                    FontSize = 10,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
             };
-            _lblHeaderInfo = DarkTheme.MakeLabel("Loading media...", false, 12);
-            titleStack.Children.Add(badge);
-            titleStack.Children.Add(_lblHeaderInfo);
+            var appName = DarkTheme.MakeLabel("Solo Editor", false, 12.5, true);
+            appName.Margin = new Thickness(0, 0, 10, 0);
+            _lblHeaderInfo = DarkTheme.MakeLabel("Loading...", true, 11);
+            brandStack.Children.Add(logoPill);
+            brandStack.Children.Add(appName);
+            brandStack.Children.Add(_lblHeaderInfo);
+            DockPanel.SetDock(brandStack, Dock.Left);
+            topDock.Children.Add(brandStack);
 
-            var topButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnReset = DarkTheme.MakeButton("Reset Edits");
-            btnReset.Margin = new Thickness(0, 0, 8, 0);
+            // Right: Export + Solo Player Window Controls (Min, Max, Close)
+            var rightWinStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var btnReset = MakeTopToolBtn("Reset", "Reset all edits");
             btnReset.Click += (s, e) => ResetAllEdits();
 
-            var btnExport = DarkTheme.MakeButton("Export Video...", true);
-            btnExport.Padding = new Thickness(16, 6, 16, 6);
+            var btnExport = MakeTopToolBtn("Export Video", "Configure bitrate, format & export", true);
+            btnExport.Margin = new Thickness(0, 0, 10, 0);
+            btnExport.Padding = new Thickness(12, 4, 12, 4);
             btnExport.Click += (s, e) => OpenExportDialog();
 
-            topButtons.Children.Add(btnReset);
-            topButtons.Children.Add(btnExport);
-
-            Grid.SetColumn(titleStack, 0);
-            Grid.SetColumn(topButtons, 1);
-            topGrid.Children.Add(titleStack);
-            topGrid.Children.Add(topButtons);
-            topBorder.Child = topGrid;
-            Grid.SetRow(topBorder, 0);
-            root.Children.Add(topBorder);
-
-            // --- CENTER AREA ---
-            var centerGrid = new Grid();
-            centerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            centerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(390) });
-            Grid.SetRow(centerGrid, 1);
-
-            // Left: Video preview + transport bar
-            var previewGrid = new Grid { Background = System.Windows.Media.Brushes.Black };
-            previewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            previewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(42) });
-
-            _videoPanel = new WfPanel { BackColor = System.Drawing.Color.Black, Dock = System.Windows.Forms.DockStyle.Fill };
-            _wfHost = new WindowsFormsHost { Child = _videoPanel };
-            _wfHost.SizeChanged += (s, e) => SyncOverlayPosition();
-            Grid.SetRow(_wfHost, 0);
-            previewGrid.Children.Add(_wfHost);
-
-            var transportBar = new Border
+            var btnMin = DarkTheme.MakeWindowChromeButton("─");
+            btnMin.Click += (s, e) => WindowState = WindowState.Minimized;
+            _btnMaxRestore = DarkTheme.MakeWindowChromeButton("▢");
+            _btnMaxRestore.Click += (s, e) =>
             {
-                Background = DarkTheme.BgPanel,
-                BorderBrush = DarkTheme.BorderBrush,
-                BorderThickness = new Thickness(0, 1, 0, 1),
-                Padding = new Thickness(10, 4, 10, 4)
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
             };
-            var transStack = new DockPanel();
+            var btnClose = DarkTheme.MakeWindowChromeButton("✕", true);
+            btnClose.Click += (s, e) => Close();
 
-            var leftTrans = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnBack5 = DarkTheme.MakeButton("-5s");
-            btnBack5.Margin = new Thickness(0, 0, 4, 0);
-            btnBack5.Click += (s, e) => { if (_mpv != null) _mpv.SeekRelative(-5); };
+            rightWinStack.Children.Add(btnReset);
+            rightWinStack.Children.Add(btnExport);
+            rightWinStack.Children.Add(btnMin);
+            rightWinStack.Children.Add(_btnMaxRestore);
+            rightWinStack.Children.Add(btnClose);
+            DockPanel.SetDock(rightWinStack, Dock.Right);
+            topDock.Children.Add(rightWinStack);
 
-            var btnFrameBack = DarkTheme.MakeButton("<|");
-            btnFrameBack.Margin = new Thickness(0, 0, 4, 0);
-            btnFrameBack.ToolTip = "Previous Frame";
-            btnFrameBack.Click += (s, e) => { if (_mpv != null) _mpv.FrameBackStep(); };
+            // Center: AE Quick Tools Bar
+            var toolStrip = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            var tTrimS = MakeTopToolBtn("[ Trim In", "Set clip start to playhead");
+            tTrimS.Click += (s, e) => SetTrimStart(_lastMpvTime);
+            var tCutS = MakeTopToolBtn("✂ Cut Start", "Mark start of middle section to delete");
+            tCutS.Click += (s, e) => MarkCutIn(_lastMpvTime);
+            var tCutE = MakeTopToolBtn("Cut End", "Delete marked middle section", false, true);
+            tCutE.Click += (s, e) => MarkCutOutAndAdd(_lastMpvTime);
+            var tTrimE = MakeTopToolBtn("Trim Out ]", "Set clip end to playhead");
+            tTrimE.Margin = new Thickness(0, 0, 10, 0);
+            tTrimE.Click += (s, e) => SetTrimEnd(_lastMpvTime);
 
-            _btnPlayPause = DarkTheme.MakeButton("Play", true);
-            _btnPlayPause.Width = 62;
-            _btnPlayPause.Margin = new Thickness(0, 0, 4, 0);
-            _btnPlayPause.Click += (s, e) => { if (_mpv != null) _mpv.TogglePause(); };
+            var tText = MakeTopToolBtn("T Text", "Add Text overlay");
+            tText.Click += (s, e) => { _tabs.SelectedIndex = 1; AddNewTextOverlay(); };
+            var tImg = MakeTopToolBtn("+ Image", "Add Image overlay");
+            tImg.Click += (s, e) => { _tabs.SelectedIndex = 2; AddNewImageOverlay(); };
+            var tBlur = MakeTopToolBtn("Blur", "Add Blur box");
+            tBlur.Click += (s, e) => { _tabs.SelectedIndex = 3; AddNewBlurBox(); };
+            var tCrop = MakeTopToolBtn("Crop", "Toggle visual crop frame");
+            tCrop.Click += (s, e) => { _tabs.SelectedIndex = 3; _chkCropEnable.IsChecked = !(_chkCropEnable.IsChecked == true); };
 
-            var btnFrameFwd = DarkTheme.MakeButton("|>");
-            btnFrameFwd.Margin = new Thickness(0, 0, 4, 0);
-            btnFrameFwd.ToolTip = "Next Frame";
-            btnFrameFwd.Click += (s, e) => { if (_mpv != null) _mpv.FrameStep(); };
+            toolStrip.Children.Add(tTrimS);
+            toolStrip.Children.Add(tCutS);
+            toolStrip.Children.Add(tCutE);
+            toolStrip.Children.Add(tTrimE);
+            toolStrip.Children.Add(tText);
+            toolStrip.Children.Add(tImg);
+            toolStrip.Children.Add(tBlur);
+            toolStrip.Children.Add(tCrop);
+            topDock.Children.Add(toolStrip);
 
-            var btnFwd5 = DarkTheme.MakeButton("+5s");
-            btnFwd5.Margin = new Thickness(0, 0, 10, 0);
-            btnFwd5.Click += (s, e) => { if (_mpv != null) _mpv.SeekRelative(5); };
+            topBar.Child = topDock;
+            Grid.SetRow(topBar, 0);
+            root.Children.Add(topBar);
 
-            _lblTimeDisplay = DarkTheme.MakeLabel("00:00.00 / 00:00.00", false, 12, true);
+            // --- 2. UPPER 3-COLUMN AFTER EFFECTS WORKSPACE ---
+            var upperGrid = new Grid { Margin = new Thickness(2) };
+            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270), MinWidth = 210 });
+            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 360 });
+            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(335), MinWidth = 260 });
 
-            leftTrans.Children.Add(btnBack5);
-            leftTrans.Children.Add(btnFrameBack);
-            leftTrans.Children.Add(_btnPlayPause);
-            leftTrans.Children.Add(btnFrameFwd);
-            leftTrans.Children.Add(btnFwd5);
-            leftTrans.Children.Add(_lblTimeDisplay);
+            // Left AE Panel: Project & Audio Mixer
+            var leftContent = BuildLeftProjectAudioPanel();
+            var leftFrame = DarkTheme.MakeAePanelFrame("Project & Audio Tracks", leftContent);
+            Grid.SetColumn(leftFrame, 0);
+            upperGrid.Children.Add(leftFrame);
 
-            var rightTrans = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            var vSplit1 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Background = DarkTheme.BgWindow, Cursor = Cursors.SizeWE };
+            Grid.SetColumn(vSplit1, 1);
+            upperGrid.Children.Add(vSplit1);
+
+            // Center AE Panel: Composition Viewer
+            var compContent = BuildCenterCompositionPanel();
             _chkPreviewEdits = DarkTheme.MakeCheckBox("Preview Cuts & Speed", true);
-            _chkPreviewEdits.Margin = new Thickness(0, 0, 12, 0);
+            _chkPreviewEdits.FontSize = 10.5;
+            var compFrame = DarkTheme.MakeAePanelFrame("Composition", compContent, _chkPreviewEdits);
+            Grid.SetColumn(compFrame, 2);
+            upperGrid.Children.Add(compFrame);
 
-            var lblVol = DarkTheme.MakeLabel("Vol:", true, 11);
-            lblVol.Margin = new Thickness(0, 0, 4, 0);
-            var sldVol = DarkTheme.MakeSlider(0, 100, 80, 1);
-            sldVol.Width = 75;
-            sldVol.ValueChanged += (s, e) => { if (_mpv != null) _mpv.SetVolume(sldVol.Value); };
+            var vSplit2 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Background = DarkTheme.BgWindow, Cursor = Cursors.SizeWE };
+            Grid.SetColumn(vSplit2, 3);
+            upperGrid.Children.Add(vSplit2);
 
-            rightTrans.Children.Add(_chkPreviewEdits);
-            rightTrans.Children.Add(lblVol);
-            rightTrans.Children.Add(sldVol);
-
-            DockPanel.SetDock(leftTrans, Dock.Left);
-            DockPanel.SetDock(rightTrans, Dock.Right);
-            transStack.Children.Add(leftTrans);
-            transStack.Children.Add(rightTrans);
-            transportBar.Child = transStack;
-            Grid.SetRow(transportBar, 1);
-            previewGrid.Children.Add(transportBar);
-
-            Grid.SetColumn(previewGrid, 0);
-            centerGrid.Children.Add(previewGrid);
-
-            // Right: Tabbed Tools Sidebar
-            var sideBorder = new Border
-            {
-                Background = DarkTheme.BgPanel,
-                BorderBrush = DarkTheme.BorderBrush,
-                BorderThickness = new Thickness(1, 0, 0, 1)
-            };
+            // Right AE Panel: Effects & Controls Inspector
             _tabs = new TabControl
             {
                 Background = DarkTheme.BgPanel,
                 BorderThickness = new Thickness(0),
-                Padding = new Thickness(6)
+                Padding = new Thickness(4)
             };
             _tabs.Items.Add(BuildCutSpeedTab());
             _tabs.Items.Add(BuildTextTab());
             _tabs.Items.Add(BuildImageTab());
             _tabs.Items.Add(BuildEffectsTab());
-            _tabs.Items.Add(BuildAudioTab());
-            sideBorder.Child = _tabs;
-            Grid.SetColumn(sideBorder, 1);
-            centerGrid.Children.Add(sideBorder);
+            var rightFrame = DarkTheme.MakeAePanelFrame("Effects & Controls", _tabs);
+            Grid.SetColumn(rightFrame, 4);
+            upperGrid.Children.Add(rightFrame);
 
-            root.Children.Add(centerGrid);
+            Grid.SetRow(upperGrid, 1);
+            root.Children.Add(upperGrid);
 
-            // --- BOTTOM TIMELINE + QUICK BAR ---
-            var bottomGrid = new Grid { Background = DarkTheme.BgPanel };
-            bottomGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
-            bottomGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            // Horizontal Splitter
+            var hSplit = new GridSplitter { Height = 4, VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, Background = DarkTheme.BgWindow, Cursor = Cursors.SizeNS };
+            Grid.SetRow(hSplit, 2);
+            root.Children.Add(hSplit);
 
-            var quickBar = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 4, 10, 0)
-            };
-
-            var qTrimStart = DarkTheme.MakeButton("[ Trim Start");
-            qTrimStart.Margin = new Thickness(0, 0, 6, 0);
-            qTrimStart.Click += (s, e) => SetTrimStart(_lastMpvTime);
-
-            var qCutIn = DarkTheme.MakeButton("Mark Cut Start");
-            qCutIn.Margin = new Thickness(0, 0, 4, 0);
-            qCutIn.Click += (s, e) => MarkCutIn(_lastMpvTime);
-
-            var qCutOut = DarkTheme.MakeButton("Cut End (Delete Middle)", false, true);
-            qCutOut.Margin = new Thickness(0, 0, 6, 0);
-            qCutOut.Click += (s, e) => MarkCutOutAndAdd(_lastMpvTime);
-
-            var qTrimEnd = DarkTheme.MakeButton("Trim End ]");
-            qTrimEnd.Margin = new Thickness(0, 0, 12, 0);
-            qTrimEnd.Click += (s, e) => SetTrimEnd(_lastMpvTime);
-
-            var qAddText = DarkTheme.MakeButton("+ Text");
-            qAddText.Margin = new Thickness(0, 0, 4, 0);
-            qAddText.Click += (s, e) => { _tabs.SelectedIndex = 1; AddNewTextOverlay(); };
-
-            var qAddImg = DarkTheme.MakeButton("+ Image");
-            qAddImg.Margin = new Thickness(0, 0, 4, 0);
-            qAddImg.Click += (s, e) => { _tabs.SelectedIndex = 2; AddNewImageOverlay(); };
-
-            var qAddBlur = DarkTheme.MakeButton("+ Blur");
-            qAddBlur.Margin = new Thickness(0, 0, 10, 0);
-            qAddBlur.Click += (s, e) => { _tabs.SelectedIndex = 3; AddNewBlurBox(); };
-
-            _lblCutStatus = DarkTheme.MakeLabel("", true, 11);
-
-            quickBar.Children.Add(qTrimStart);
-            quickBar.Children.Add(qCutIn);
-            quickBar.Children.Add(qCutOut);
-            quickBar.Children.Add(qTrimEnd);
-            quickBar.Children.Add(qAddText);
-            quickBar.Children.Add(qAddImg);
-            quickBar.Children.Add(qAddBlur);
-            quickBar.Children.Add(_lblCutStatus);
-            Grid.SetRow(quickBar, 0);
-            bottomGrid.Children.Add(quickBar);
-
+            // --- 3. BOTTOM FULL-WIDTH AFTER EFFECTS TIMELINE ---
             _timeline = new TimelineControl();
             _timeline.SeekRequested += t =>
             {
@@ -336,474 +317,44 @@ namespace SoloEditor.UI
                 if (_overlayWindow != null) _overlayWindow.RefreshOverlays(_project, t);
             };
             _timeline.TrimChanged += () => RefreshTimeLabel();
-            Grid.SetRow(_timeline, 1);
-            bottomGrid.Children.Add(_timeline);
+            _timeline.LayerSelected += id => OnOverlayItemSelected(id);
+            _timeline.LayersModified += () => RefreshAllLists();
 
-            Grid.SetRow(bottomGrid, 2);
-            root.Children.Add(bottomGrid);
+            _lblCutStatus = DarkTheme.MakeLabel("Drag bars to shift timing • Drag green handles to trim", true, 10.5);
+            var tlFrame = DarkTheme.MakeAePanelFrame("Timeline", _timeline, _lblCutStatus);
+            tlFrame.Margin = new Thickness(4, 0, 4, 4);
+            Grid.SetRow(tlFrame, 3);
+            root.Children.Add(tlFrame);
 
-            Content = root;
+            _outerWindowBorder.Child = root;
+            Content = _outerWindowBorder;
         }
 
-        private TabItem MakeTab(string header, UIElement content)
+        private UIElement BuildLeftProjectAudioPanel()
         {
-            var scroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Padding = new Thickness(6),
-                Content = content
-            };
-            return new TabItem { Header = header, Content = scroll };
-        }
-
-        private TabItem BuildCutSpeedTab()
-        {
+            var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(8) };
             var sp = new StackPanel();
 
-            // Cuts section
-            var cutBox = new StackPanel();
-            cutBox.Children.Add(DarkTheme.MakeLabel("Cut / Delete Segments (Middle, Start, End)", false, 12, true));
-            var cutInfo = DarkTheme.MakeLabel("Use 'Mark Cut Start' then 'Cut End' to remove any middle section.", true, 11);
-            cutInfo.TextWrapping = TextWrapping.Wrap;
-            cutInfo.Margin = new Thickness(0, 3, 0, 6);
-            cutBox.Children.Add(cutInfo);
+            var infoStack = new StackPanel();
+            infoStack.Children.Add(DarkTheme.MakeLabel("Source Media", false, 11.5, true));
+            _lblSourceMetaCard = DarkTheme.MakeLabel("Probing...", true, 10.5);
+            _lblSourceMetaCard.TextWrapping = TextWrapping.Wrap;
+            _lblSourceMetaCard.Margin = new Thickness(0, 4, 0, 0);
+            infoStack.Children.Add(_lblSourceMetaCard);
+            sp.Children.Add(DarkTheme.MakeCard(infoStack));
 
-            _lstCuts = new ListBox { Height = 100, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush };
-            cutBox.Children.Add(_lstCuts);
-
-            var btnDelCut = DarkTheme.MakeButton("Remove Selected Cut", false, true);
-            btnDelCut.Margin = new Thickness(0, 6, 0, 0);
-            btnDelCut.Click += (s, e) =>
-            {
-                int idx = _lstCuts.SelectedIndex;
-                if (idx >= 0 && idx < _project.Cuts.Count)
-                {
-                    _project.Cuts.RemoveAt(idx);
-                    RefreshAllLists();
-                }
-            };
-            cutBox.Children.Add(btnDelCut);
-            sp.Children.Add(DarkTheme.MakeCard(cutBox));
-
-            // Global Speed
-            var spdBox = new StackPanel();
-            spdBox.Children.Add(DarkTheme.MakeLabel("Global Clip Speed", false, 12, true));
-            var spdRow = new Grid { Margin = new Thickness(0, 6, 0, 6) };
-            spdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            spdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
-
-            _sldGlobalSpeed = DarkTheme.MakeSlider(0.25, 4.0, 1.0, 0.05);
-            _lblGlobalSpeed = DarkTheme.MakeLabel("1.00x", false, 12, true);
-            _sldGlobalSpeed.ValueChanged += (s, e) =>
-            {
-                if (_project == null) return;
-                double v = Math.Round(_sldGlobalSpeed.Value * 20.0) / 20.0;
-                _project.GlobalSpeed = v;
-                _lblGlobalSpeed.Text = string.Format("{0:0.00}x", v);
-                if (_mpv != null && _chkPreviewEdits.IsChecked == true) _mpv.SetSpeed(v);
-                RefreshTimeLabel();
-            };
-            Grid.SetColumn(_sldGlobalSpeed, 0);
-            Grid.SetColumn(_lblGlobalSpeed, 1);
-            spdRow.Children.Add(_sldGlobalSpeed);
-            spdRow.Children.Add(_lblGlobalSpeed);
-            spdBox.Children.Add(spdRow);
-
-            var presets = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (double pv in new[] { 0.5, 1.0, 1.5, 2.0, 3.0 })
-            {
-                double val = pv;
-                var b = DarkTheme.MakeButton(val + "x");
-                b.Margin = new Thickness(0, 0, 4, 0);
-                b.Click += (s, e) => { _sldGlobalSpeed.Value = val; };
-                presets.Children.Add(b);
-            }
-            spdBox.Children.Add(presets);
-            sp.Children.Add(DarkTheme.MakeCard(spdBox));
-
-            // Speed Zones
-            var szBox = new StackPanel();
-            szBox.Children.Add(DarkTheme.MakeLabel("Speed Zones (Partial Speed-Up / Slow-Mo)", false, 12, true));
-            var szGrid = new Grid { Margin = new Thickness(0, 6, 0, 6) };
-            szGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            szGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            szGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            _txtSpeedStart = DarkTheme.MakeTextBox("0");
-            _txtSpeedEnd = DarkTheme.MakeTextBox("5");
-            _txtSpeedVal = DarkTheme.MakeTextBox("2.0");
-
-            var p1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
-            p1.Children.Add(DarkTheme.MakeLabel("Start (s)", true, 10)); p1.Children.Add(_txtSpeedStart);
-            var p2 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
-            p2.Children.Add(DarkTheme.MakeLabel("End (s)", true, 10)); p2.Children.Add(_txtSpeedEnd);
-            var p3 = new StackPanel();
-            p3.Children.Add(DarkTheme.MakeLabel("Speed (x)", true, 10)); p3.Children.Add(_txtSpeedVal);
-            Grid.SetColumn(p1, 0); Grid.SetColumn(p2, 1); Grid.SetColumn(p3, 2);
-            szGrid.Children.Add(p1); szGrid.Children.Add(p2); szGrid.Children.Add(p3);
-            szBox.Children.Add(szGrid);
-
-            var szBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-            var btnUseNowS = DarkTheme.MakeButton("From Now");
-            btnUseNowS.Margin = new Thickness(0, 0, 4, 0);
-            btnUseNowS.Click += (s, e) => { _txtSpeedStart.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var btnUseNowE = DarkTheme.MakeButton("To Now");
-            btnUseNowE.Margin = new Thickness(0, 0, 4, 0);
-            btnUseNowE.Click += (s, e) => { _txtSpeedEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var btnAddSz = DarkTheme.MakeButton("+ Add Zone", true);
-            btnAddSz.Click += (s, e) =>
-            {
-                double st, en, spv;
-                if (double.TryParse(_txtSpeedStart.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out st) &&
-                    double.TryParse(_txtSpeedEnd.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out en) &&
-                    double.TryParse(_txtSpeedVal.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out spv) &&
-                    en > st + 0.05 && spv >= 0.25 && spv <= 4.0)
-                {
-                    _project.SpeedZones.Add(new SpeedSegment { StartSec = st, EndSec = en, Speed = spv });
-                    RefreshAllLists();
-                }
-            };
-            szBtns.Children.Add(btnUseNowS); szBtns.Children.Add(btnUseNowE); szBtns.Children.Add(btnAddSz);
-            szBox.Children.Add(szBtns);
-
-            _lstSpeedZones = new ListBox { Height = 85, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush };
-            szBox.Children.Add(_lstSpeedZones);
-            var btnDelSz = DarkTheme.MakeButton("Remove Selected Zone", false, true);
-            btnDelSz.Margin = new Thickness(0, 6, 0, 0);
-            btnDelSz.Click += (s, e) =>
-            {
-                int idx = _lstSpeedZones.SelectedIndex;
-                if (idx >= 0 && idx < _project.SpeedZones.Count) { _project.SpeedZones.RemoveAt(idx); RefreshAllLists(); }
-            };
-            szBox.Children.Add(btnDelSz);
-            sp.Children.Add(DarkTheme.MakeCard(szBox));
-
-            return MakeTab("Cut / Speed", sp);
-        }
-
-        private TabItem BuildTextTab()
-        {
-            var sp = new StackPanel();
-            var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            var btnAdd = DarkTheme.MakeButton("+ Add Text Overlay", true);
-            btnAdd.Margin = new Thickness(0, 0, 6, 0);
-            btnAdd.Click += (s, e) => AddNewTextOverlay();
-            var btnDel = DarkTheme.MakeButton("Delete", false, true);
-            btnDel.Click += (s, e) =>
-            {
-                int idx = _lstTexts.SelectedIndex;
-                if (idx >= 0 && idx < _project.Texts.Count)
-                {
-                    _project.Texts.RemoveAt(idx);
-                    RefreshAllLists();
-                }
-            };
-            top.Children.Add(btnAdd); top.Children.Add(btnDel);
-            sp.Children.Add(top);
-
-            _lstTexts = new ListBox { Height = 80, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 0, 0, 8) };
-            _lstTexts.SelectionChanged += (s, e) => LoadSelectedTextToForm();
-            sp.Children.Add(_lstTexts);
-
-            var form = new StackPanel();
-            form.Children.Add(DarkTheme.MakeLabel("Text Content (Arabic / English / Emoji):", true, 11));
-            _txtOverlayContent = DarkTheme.MakeTextBox("", true);
-            _txtOverlayContent.Height = 58;
-            _txtOverlayContent.Margin = new Thickness(0, 2, 0, 8);
-            _txtOverlayContent.TextChanged += (s, e) => SaveFormToSelectedText();
-            form.Children.Add(_txtOverlayContent);
-
-            form.Children.Add(DarkTheme.MakeLabel("Font:", true, 11));
-            _cmbTextFont = DarkTheme.MakeComboBox();
-            foreach (var ff in Fonts.SystemFontFamilies.OrderBy(f => f.Source))
-                _cmbTextFont.Items.Add(ff.Source);
-            _cmbTextFont.SelectedItem = "Segoe UI";
-            _cmbTextFont.SelectionChanged += (s, e) => SaveFormToSelectedText();
-            _cmbTextFont.Margin = new Thickness(0, 2, 0, 8);
-            form.Children.Add(_cmbTextFont);
-
-            form.Children.Add(DarkTheme.MakeLabel("Font Size:", true, 11));
-            _sldTextSize = DarkTheme.MakeSlider(16, 140, 48, 2);
-            _sldTextSize.ValueChanged += (s, e) => SaveFormToSelectedText();
-            _sldTextSize.Margin = new Thickness(0, 2, 0, 8);
-            form.Children.Add(_sldTextSize);
-
-            var styleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            _chkTextBold = DarkTheme.MakeCheckBox("Bold", true);
-            _chkTextBold.Margin = new Thickness(0, 0, 12, 0);
-            _chkTextBold.Checked += (s, e) => SaveFormToSelectedText();
-            _chkTextBold.Unchecked += (s, e) => SaveFormToSelectedText();
-
-            _chkTextItalic = DarkTheme.MakeCheckBox("Italic", false);
-            _chkTextItalic.Margin = new Thickness(0, 0, 12, 0);
-            _chkTextItalic.Checked += (s, e) => SaveFormToSelectedText();
-            _chkTextItalic.Unchecked += (s, e) => SaveFormToSelectedText();
-
-            _btnTextColor = DarkTheme.MakeButton("Text Color");
-            _btnTextColor.Margin = new Thickness(0, 0, 6, 0);
-            _btnTextColor.Click += (s, e) => PickColorForText(false);
-
-            _btnOutlineColor = DarkTheme.MakeButton("Outline");
-            _btnOutlineColor.Click += (s, e) => PickColorForText(true);
-
-            styleRow.Children.Add(_chkTextBold);
-            styleRow.Children.Add(_chkTextItalic);
-            styleRow.Children.Add(_btnTextColor);
-            styleRow.Children.Add(_btnOutlineColor);
-            form.Children.Add(styleRow);
-
-            form.Children.Add(DarkTheme.MakeLabel("Outline Width:", true, 11));
-            _sldOutlineSize = DarkTheme.MakeSlider(0, 10, 3, 0.5);
-            _sldOutlineSize.ValueChanged += (s, e) => SaveFormToSelectedText();
-            _sldOutlineSize.Margin = new Thickness(0, 2, 0, 6);
-            form.Children.Add(_sldOutlineSize);
-
-            form.Children.Add(DarkTheme.MakeLabel("Background Box Opacity:", true, 11));
-            _sldBgOpacity = DarkTheme.MakeSlider(0, 1, 0, 0.05);
-            _sldBgOpacity.ValueChanged += (s, e) => SaveFormToSelectedText();
-            _sldBgOpacity.Margin = new Thickness(0, 2, 0, 8);
-            form.Children.Add(_sldBgOpacity);
-
-            // Time range
-            var timeRow = new Grid();
-            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _txtTextStart = DarkTheme.MakeTextBox("0");
-            _txtTextEnd = DarkTheme.MakeTextBox("5");
-            _txtTextStart.TextChanged += (s, e) => SaveFormToSelectedText();
-            _txtTextEnd.TextChanged += (s, e) => SaveFormToSelectedText();
-
-            var tp1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
-            tp1.Children.Add(DarkTheme.MakeLabel("Start (sec):", true, 10)); tp1.Children.Add(_txtTextStart);
-            var tp2 = new StackPanel();
-            tp2.Children.Add(DarkTheme.MakeLabel("End (sec):", true, 10)); tp2.Children.Add(_txtTextEnd);
-            Grid.SetColumn(tp1, 0); Grid.SetColumn(tp2, 1);
-            timeRow.Children.Add(tp1); timeRow.Children.Add(tp2);
-            form.Children.Add(timeRow);
-
-            var tBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-            var bSt = DarkTheme.MakeButton("Start = Now");
-            bSt.Margin = new Thickness(0, 0, 4, 0);
-            bSt.Click += (s, e) => { _txtTextStart.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var bEn = DarkTheme.MakeButton("End = Now");
-            bEn.Margin = new Thickness(0, 0, 4, 0);
-            bEn.Click += (s, e) => { _txtTextEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var bFull = DarkTheme.MakeButton("Full Clip");
-            bFull.Click += (s, e) => { _txtTextStart.Text = "0"; _txtTextEnd.Text = TimeFormat.Invariant(_project.Source.DurationSec); };
-            tBtns.Children.Add(bSt); tBtns.Children.Add(bEn); tBtns.Children.Add(bFull);
-            form.Children.Add(tBtns);
-
-            sp.Children.Add(DarkTheme.MakeCard(form));
-            return MakeTab("Text", sp);
-        }
-
-        private TabItem BuildImageTab()
-        {
-            var sp = new StackPanel();
-            var info = DarkTheme.MakeLabel("Add PNG/JPG images, drag to position & use corner dot on video to resize!", true, 11);
-            info.TextWrapping = TextWrapping.Wrap;
-            info.Margin = new Thickness(0, 0, 0, 8);
-            sp.Children.Add(info);
-
-            var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            var btnAdd = DarkTheme.MakeButton("+ Add Image...", true);
-            btnAdd.Margin = new Thickness(0, 0, 6, 0);
-            btnAdd.Click += (s, e) => AddNewImageOverlay();
-            var btnDel = DarkTheme.MakeButton("Delete", false, true);
-            btnDel.Click += (s, e) =>
-            {
-                int idx = _lstImages.SelectedIndex;
-                if (idx >= 0 && idx < _project.Images.Count)
-                {
-                    _project.Images.RemoveAt(idx);
-                    RefreshAllLists();
-                }
-            };
-            top.Children.Add(btnAdd); top.Children.Add(btnDel);
-            sp.Children.Add(top);
-
-            _lstImages = new ListBox { Height = 90, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 0, 0, 8) };
-            _lstImages.SelectionChanged += (s, e) => LoadSelectedImageToForm();
-            sp.Children.Add(_lstImages);
-
-            var form = new StackPanel();
-            form.Children.Add(DarkTheme.MakeLabel("Image Opacity:", true, 11));
-            _sldImgOpacity = DarkTheme.MakeSlider(0.1, 1.0, 1.0, 0.05);
-            _sldImgOpacity.ValueChanged += (s, e) => SaveFormToSelectedImage();
-            _sldImgOpacity.Margin = new Thickness(0, 2, 0, 8);
-            form.Children.Add(_sldImgOpacity);
-
-            var sizeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            var btnShrink = DarkTheme.MakeButton("Size -");
-            btnShrink.Margin = new Thickness(0, 0, 4, 0);
-            btnShrink.Click += (s, e) => ResizeSelectedImage(0.85);
-            var btnGrow = DarkTheme.MakeButton("Size +");
-            btnGrow.Margin = new Thickness(0, 0, 4, 0);
-            btnGrow.Click += (s, e) => ResizeSelectedImage(1.15);
-            sizeRow.Children.Add(btnShrink); sizeRow.Children.Add(btnGrow);
-            form.Children.Add(sizeRow);
-
-            var timeRow = new Grid();
-            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _txtImgStart = DarkTheme.MakeTextBox("0");
-            _txtImgEnd = DarkTheme.MakeTextBox("5");
-            _txtImgStart.TextChanged += (s, e) => SaveFormToSelectedImage();
-            _txtImgEnd.TextChanged += (s, e) => SaveFormToSelectedImage();
-            var tp1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
-            tp1.Children.Add(DarkTheme.MakeLabel("Start (sec):", true, 10)); tp1.Children.Add(_txtImgStart);
-            var tp2 = new StackPanel();
-            tp2.Children.Add(DarkTheme.MakeLabel("End (sec):", true, 10)); tp2.Children.Add(_txtImgEnd);
-            Grid.SetColumn(tp1, 0); Grid.SetColumn(tp2, 1);
-            timeRow.Children.Add(tp1); timeRow.Children.Add(tp2);
-            form.Children.Add(timeRow);
-
-            var tBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-            var bSt = DarkTheme.MakeButton("Start = Now");
-            bSt.Margin = new Thickness(0, 0, 4, 0);
-            bSt.Click += (s, e) => { _txtImgStart.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var bEn = DarkTheme.MakeButton("End = Now");
-            bEn.Margin = new Thickness(0, 0, 4, 0);
-            bEn.Click += (s, e) => { _txtImgEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var bFull = DarkTheme.MakeButton("Full Clip");
-            bFull.Click += (s, e) => { _txtImgStart.Text = "0"; _txtImgEnd.Text = TimeFormat.Invariant(_project.Source.DurationSec); };
-            tBtns.Children.Add(bSt); tBtns.Children.Add(bEn); tBtns.Children.Add(bFull);
-            form.Children.Add(tBtns);
-
-            sp.Children.Add(DarkTheme.MakeCard(form));
-            return MakeTab("Images", sp);
-        }
-
-        private TabItem BuildEffectsTab()
-        {
-            var sp = new StackPanel();
-
-            // Blur Boxes
-            var blurCard = new StackPanel();
-            blurCard.Children.Add(DarkTheme.MakeLabel("Blur / Censor Boxes", false, 12, true));
-            var bTop = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
-            var btnAddBlur = DarkTheme.MakeButton("+ Add Blur Box", true);
-            btnAddBlur.Margin = new Thickness(0, 0, 6, 0);
-            btnAddBlur.Click += (s, e) => AddNewBlurBox();
-            var btnDelBlur = DarkTheme.MakeButton("Delete", false, true);
-            btnDelBlur.Click += (s, e) =>
-            {
-                int idx = _lstBlurs.SelectedIndex;
-                if (idx >= 0 && idx < _project.Blurs.Count) { _project.Blurs.RemoveAt(idx); RefreshAllLists(); }
-            };
-            bTop.Children.Add(btnAddBlur); bTop.Children.Add(btnDelBlur);
-            blurCard.Children.Add(bTop);
-
-            _lstBlurs = new ListBox { Height = 65, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 0, 0, 6) };
-            _lstBlurs.SelectionChanged += (s, e) => LoadSelectedBlurToForm();
-            blurCard.Children.Add(_lstBlurs);
-
-            blurCard.Children.Add(DarkTheme.MakeLabel("Blur Strength:", true, 11));
-            _sldBlurStrength = DarkTheme.MakeSlider(4, 45, 18, 1);
-            _sldBlurStrength.ValueChanged += (s, e) => SaveFormToSelectedBlur();
-            blurCard.Children.Add(_sldBlurStrength);
-
-            var btRow = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-            btRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            btRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _txtBlurStart = DarkTheme.MakeTextBox("0");
-            _txtBlurEnd = DarkTheme.MakeTextBox("5");
-            _txtBlurStart.TextChanged += (s, e) => SaveFormToSelectedBlur();
-            _txtBlurEnd.TextChanged += (s, e) => SaveFormToSelectedBlur();
-            var bp1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
-            bp1.Children.Add(DarkTheme.MakeLabel("Start (s):", true, 10)); bp1.Children.Add(_txtBlurStart);
-            var bp2 = new StackPanel();
-            bp2.Children.Add(DarkTheme.MakeLabel("End (s):", true, 10)); bp2.Children.Add(_txtBlurEnd);
-            Grid.SetColumn(bp1, 0); Grid.SetColumn(bp2, 1);
-            btRow.Children.Add(bp1); btRow.Children.Add(bp2);
-            blurCard.Children.Add(btRow);
-            sp.Children.Add(DarkTheme.MakeCard(blurCard));
-
-            // Crop & Orientation
-            var cropCard = new StackPanel();
-            cropCard.Children.Add(DarkTheme.MakeLabel("Crop, Rotate & Flip", false, 12, true));
-            _chkCropEnable = DarkTheme.MakeCheckBox("Enable Visual Crop Box", false);
-            _chkCropEnable.Margin = new Thickness(0, 6, 0, 6);
-            _chkCropEnable.Checked += (s, e) => { _project.Crop.Enabled = true; RefreshOverlayNow(); };
-            _chkCropEnable.Unchecked += (s, e) => { _project.Crop.Enabled = false; RefreshOverlayNow(); };
-            cropCard.Children.Add(_chkCropEnable);
-
-            var cropPresets = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            AddAspectButton(cropPresets, "16:9", 16.0 / 9.0);
-            AddAspectButton(cropPresets, "9:16 (Vertical)", 9.0 / 16.0);
-            AddAspectButton(cropPresets, "1:1", 1.0);
-            AddAspectButton(cropPresets, "4:3", 4.0 / 3.0);
-            cropCard.Children.Add(cropPresets);
-
-            var rotRow = new StackPanel { Orientation = Orientation.Horizontal };
-            rotRow.Children.Add(DarkTheme.MakeLabel("Rotate:", true, 11));
-            _cmbRotate = DarkTheme.MakeComboBox();
-            _cmbRotate.Width = 75;
-            _cmbRotate.Margin = new Thickness(6, 0, 10, 0);
-            foreach (var r in new[] { "0°", "90°", "180°", "270°" }) _cmbRotate.Items.Add(r);
-            _cmbRotate.SelectedIndex = 0;
-            _cmbRotate.SelectionChanged += (s, e) => { _project.Crop.RotationDeg = _cmbRotate.SelectedIndex * 90; };
-            _chkFlipH = DarkTheme.MakeCheckBox("Flip H", false);
-            _chkFlipH.Margin = new Thickness(0, 0, 8, 0);
-            _chkFlipH.Checked += (s, e) => _project.Crop.FlipH = true;
-            _chkFlipH.Unchecked += (s, e) => _project.Crop.FlipH = false;
-            _chkFlipV = DarkTheme.MakeCheckBox("Flip V", false);
-            _chkFlipV.Checked += (s, e) => _project.Crop.FlipV = true;
-            _chkFlipV.Unchecked += (s, e) => _project.Crop.FlipV = false;
-            rotRow.Children.Add(_cmbRotate); rotRow.Children.Add(_chkFlipH); rotRow.Children.Add(_chkFlipV);
-            cropCard.Children.Add(rotRow);
-            sp.Children.Add(DarkTheme.MakeCard(cropCard));
-
-            // Color & Fade
-            var colCard = new StackPanel();
-            colCard.Children.Add(DarkTheme.MakeLabel("Color & Fade In / Out", false, 12, true));
-            _sldBright = DarkTheme.MakeSlider(-0.4, 0.4, 0, 0.02);
-            _sldContrast = DarkTheme.MakeSlider(0.5, 2.0, 1.0, 0.05);
-            _sldSat = DarkTheme.MakeSlider(0.0, 2.5, 1.0, 0.05);
-            _sldFadeIn = DarkTheme.MakeSlider(0, 5, 0, 0.25);
-            _sldFadeOut = DarkTheme.MakeSlider(0, 5, 0, 0.25);
-
-            _sldBright.ValueChanged += (s, e) => { _project.Color.Brightness = _sldBright.Value; };
-            _sldContrast.ValueChanged += (s, e) => { _project.Color.Contrast = _sldContrast.Value; };
-            _sldSat.ValueChanged += (s, e) => { _project.Color.Saturation = _sldSat.Value; };
-            _sldFadeIn.ValueChanged += (s, e) => { _project.Color.FadeInSec = _sldFadeIn.Value; };
-            _sldFadeOut.ValueChanged += (s, e) => { _project.Color.FadeOutSec = _sldFadeOut.Value; };
-
-            colCard.Children.Add(DarkTheme.MakeLabel("Brightness:", true, 11)); colCard.Children.Add(_sldBright);
-            colCard.Children.Add(DarkTheme.MakeLabel("Contrast:", true, 11)); colCard.Children.Add(_sldContrast);
-            colCard.Children.Add(DarkTheme.MakeLabel("Saturation:", true, 11)); colCard.Children.Add(_sldSat);
-            colCard.Children.Add(DarkTheme.MakeLabel("Fade In (sec):", true, 11)); colCard.Children.Add(_sldFadeIn);
-            colCard.Children.Add(DarkTheme.MakeLabel("Fade Out (sec):", true, 11)); colCard.Children.Add(_sldFadeOut);
-
-            var btnResetCol = DarkTheme.MakeButton("Reset Colors & Fades");
-            btnResetCol.Margin = new Thickness(0, 6, 0, 0);
-            btnResetCol.Click += (s, e) =>
-            {
-                _sldBright.Value = 0; _sldContrast.Value = 1.0; _sldSat.Value = 1.0;
-                _sldFadeIn.Value = 0; _sldFadeOut.Value = 0;
-            };
-            colCard.Children.Add(btnResetCol);
-            sp.Children.Add(DarkTheme.MakeCard(colCard));
-
-            return MakeTab("Effects / Crop", sp);
-        }
-
-        private TabItem BuildAudioTab()
-        {
-            var sp = new StackPanel();
-            var info = DarkTheme.MakeLabel("All checked tracks and their exact names are preserved on export:", true, 11);
-            info.TextWrapping = TextWrapping.Wrap;
-            info.Margin = new Thickness(0, 0, 0, 8);
-            sp.Children.Add(info);
+            var tracksHeader = DarkTheme.MakeLabel("Audio Tracks (Names Preserved)", false, 11.5, true);
+            tracksHeader.Margin = new Thickness(2, 2, 0, 6);
+            sp.Children.Add(tracksHeader);
 
             _pnlAudioTracks = new StackPanel();
             sp.Children.Add(_pnlAudioTracks);
 
-            // Segment Mute tool
+            // Segment Mute card
             var muteCard = new StackPanel();
-            muteCard.Children.Add(DarkTheme.MakeLabel("Mute Specific Time Range", false, 12, true));
+            muteCard.Children.Add(DarkTheme.MakeLabel("Mute Time Range", false, 11.5, true));
             _cmbMuteTrack = DarkTheme.MakeComboBox();
-            _cmbMuteTrack.Margin = new Thickness(0, 6, 0, 6);
+            _cmbMuteTrack.Margin = new Thickness(0, 5, 0, 5);
             muteCard.Children.Add(_cmbMuteTrack);
 
             var mGrid = new Grid();
@@ -820,13 +371,16 @@ namespace SoloEditor.UI
             muteCard.Children.Add(mGrid);
 
             var mBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
-            var bM1 = DarkTheme.MakeButton("From Now");
+            var bM1 = DarkTheme.MakeButton("In");
+            bM1.Padding = new Thickness(7, 3, 7, 3);
             bM1.Margin = new Thickness(0, 0, 4, 0);
             bM1.Click += (s, e) => { _txtMuteStart.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var bM2 = DarkTheme.MakeButton("To Now");
+            var bM2 = DarkTheme.MakeButton("Out");
+            bM2.Padding = new Thickness(7, 3, 7, 3);
             bM2.Margin = new Thickness(0, 0, 4, 0);
             bM2.Click += (s, e) => { _txtMuteEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
-            var bAddMute = DarkTheme.MakeButton("+ Mute Range", true);
+            var bAddMute = DarkTheme.MakeButton("+ Mute", true);
+            bAddMute.Padding = new Thickness(8, 3, 8, 3);
             bAddMute.Click += (s, e) =>
             {
                 double st, en;
@@ -850,10 +404,10 @@ namespace SoloEditor.UI
             mBtns.Children.Add(bM1); mBtns.Children.Add(bM2); mBtns.Children.Add(bAddMute);
             muteCard.Children.Add(mBtns);
 
-            _lstMutes = new ListBox { Height = 75, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush };
+            _lstMutes = new ListBox { Height = 64, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush };
             muteCard.Children.Add(_lstMutes);
-            var btnDelMute = DarkTheme.MakeButton("Remove Mute Range", false, true);
-            btnDelMute.Margin = new Thickness(0, 6, 0, 0);
+            var btnDelMute = DarkTheme.MakeButton("Remove Selected Mute", false, true);
+            btnDelMute.Margin = new Thickness(0, 5, 0, 0);
             btnDelMute.Click += (s, e) =>
             {
                 int idx = _lstMutes.SelectedIndex;
@@ -862,7 +416,508 @@ namespace SoloEditor.UI
             muteCard.Children.Add(btnDelMute);
             sp.Children.Add(DarkTheme.MakeCard(muteCard));
 
-            return MakeTab("Audio Tracks", sp);
+            scroll.Content = sp;
+            return scroll;
+        }
+
+        private UIElement BuildCenterCompositionPanel()
+        {
+            var grid = new Grid { Background = DarkTheme.BrushFrom("#08090F") };
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
+
+            _videoPanel = new WfPanel { BackColor = System.Drawing.Color.Black, Dock = System.Windows.Forms.DockStyle.Fill };
+            _wfHost = new WindowsFormsHost { Child = _videoPanel, Margin = new Thickness(8) };
+            _wfHost.SizeChanged += (s, e) => SyncOverlayPosition();
+            Grid.SetRow(_wfHost, 0);
+            grid.Children.Add(_wfHost);
+
+            // AE Preview Transport Footer
+            var footer = new Border
+            {
+                Background = DarkTheme.BgHeader,
+                BorderBrush = DarkTheme.BorderBrush,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(10, 0, 10, 0)
+            };
+            var dock = new DockPanel();
+
+            // Left: AE Violet Timecode Display
+            var tcStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _lblTimeDisplay = new TextBlock
+            {
+                Text = "00:00.00",
+                Foreground = DarkTheme.AccentLight,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 14,
+                FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _lblOutDuration = new TextBlock
+            {
+                Text = " / Out: 00:00.00",
+                Foreground = DarkTheme.TextMuted,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 0, 0)
+            };
+            tcStack.Children.Add(_lblTimeDisplay);
+            tcStack.Children.Add(_lblOutDuration);
+            DockPanel.SetDock(tcStack, Dock.Left);
+            dock.Children.Add(tcStack);
+
+            // Right: Preview Volume
+            var volStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            volStack.Children.Add(DarkTheme.MakeLabel("Vol", true, 10.5));
+            var sldVol = DarkTheme.MakeSlider(0, 100, 80, 1);
+            sldVol.Width = 75;
+            sldVol.Margin = new Thickness(6, 0, 0, 0);
+            sldVol.ValueChanged += (s, e) => { if (_mpv != null) _mpv.SetVolume(sldVol.Value); };
+            volStack.Children.Add(sldVol);
+            DockPanel.SetDock(volStack, Dock.Right);
+            dock.Children.Add(volStack);
+
+            // Center: Playback Buttons
+            var trans = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var bBack = DarkTheme.MakeButton("-5s");
+            bBack.Margin = new Thickness(0, 0, 4, 0);
+            bBack.Click += (s, e) => { if (_mpv != null) _mpv.SeekRelative(-5); };
+
+            var bFBack = DarkTheme.MakeButton("<|");
+            bFBack.Margin = new Thickness(0, 0, 4, 0);
+            bFBack.Click += (s, e) => { if (_mpv != null) _mpv.FrameBackStep(); };
+
+            _btnPlayPause = DarkTheme.MakeButton("Play", true);
+            _btnPlayPause.Width = 58;
+            _btnPlayPause.Margin = new Thickness(0, 0, 4, 0);
+            _btnPlayPause.Click += (s, e) => { if (_mpv != null) _mpv.TogglePause(); };
+
+            var bFFwd = DarkTheme.MakeButton("|>");
+            bFFwd.Margin = new Thickness(0, 0, 4, 0);
+            bFFwd.Click += (s, e) => { if (_mpv != null) _mpv.FrameStep(); };
+
+            var bFwd = DarkTheme.MakeButton("+5s");
+            bFwd.Click += (s, e) => { if (_mpv != null) _mpv.SeekRelative(5); };
+
+            trans.Children.Add(bBack);
+            trans.Children.Add(bFBack);
+            trans.Children.Add(_btnPlayPause);
+            trans.Children.Add(bFFwd);
+            trans.Children.Add(bFwd);
+            dock.Children.Add(trans);
+
+            footer.Child = dock;
+            Grid.SetRow(footer, 1);
+            grid.Children.Add(footer);
+            return grid;
+        }
+
+        private TabItem MakeTab(string header, UIElement content)
+        {
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(6),
+                Content = content
+            };
+            return new TabItem { Header = header, Content = scroll };
+        }
+
+        private TabItem BuildCutSpeedTab()
+        {
+            var sp = new StackPanel();
+
+            var cutBox = new StackPanel();
+            cutBox.Children.Add(DarkTheme.MakeLabel("Deleted Middle Segments", false, 12, true));
+            _lstCuts = new ListBox { Height = 95, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 6, 0, 6) };
+            cutBox.Children.Add(_lstCuts);
+
+            var btnDelCut = DarkTheme.MakeButton("Remove Selected Cut", false, true);
+            btnDelCut.Click += (s, e) =>
+            {
+                int idx = _lstCuts.SelectedIndex;
+                if (idx >= 0 && idx < _project.Cuts.Count)
+                {
+                    _project.Cuts.RemoveAt(idx);
+                    RefreshAllLists();
+                }
+            };
+            cutBox.Children.Add(btnDelCut);
+            sp.Children.Add(DarkTheme.MakeCard(cutBox));
+
+            var spdBox = new StackPanel();
+            spdBox.Children.Add(DarkTheme.MakeLabel("Global Speed", false, 12, true));
+            var spdRow = new Grid { Margin = new Thickness(0, 6, 0, 6) };
+            spdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            spdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+
+            _sldGlobalSpeed = DarkTheme.MakeSlider(0.25, 4.0, 1.0, 0.05);
+            _lblGlobalSpeed = DarkTheme.MakeLabel("1.00x", false, 12, true);
+            _sldGlobalSpeed.ValueChanged += (s, e) =>
+            {
+                if (_project == null) return;
+                double v = Math.Round(_sldGlobalSpeed.Value * 20.0) / 20.0;
+                _project.GlobalSpeed = v;
+                _lblGlobalSpeed.Text = string.Format("{0:0.00}x", v);
+                if (_mpv != null && _chkPreviewEdits.IsChecked == true) _mpv.SetSpeed(v);
+                RefreshTimeLabel();
+                _timeline.Redraw();
+            };
+            Grid.SetColumn(_sldGlobalSpeed, 0);
+            Grid.SetColumn(_lblGlobalSpeed, 1);
+            spdRow.Children.Add(_sldGlobalSpeed);
+            spdRow.Children.Add(_lblGlobalSpeed);
+            spdBox.Children.Add(spdRow);
+
+            var presets = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (double pv in new[] { 0.5, 1.0, 1.5, 2.0, 3.0 })
+            {
+                double val = pv;
+                var b = DarkTheme.MakeButton(val + "x");
+                b.Margin = new Thickness(0, 0, 4, 0);
+                b.Click += (s, e) => { _sldGlobalSpeed.Value = val; };
+                presets.Children.Add(b);
+            }
+            spdBox.Children.Add(presets);
+            sp.Children.Add(DarkTheme.MakeCard(spdBox));
+
+            var szBox = new StackPanel();
+            szBox.Children.Add(DarkTheme.MakeLabel("Speed Zones (Partial)", false, 12, true));
+            var szGrid = new Grid { Margin = new Thickness(0, 6, 0, 6) };
+            szGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            szGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            szGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            _txtSpeedStart = DarkTheme.MakeTextBox("0");
+            _txtSpeedEnd = DarkTheme.MakeTextBox("5");
+            _txtSpeedVal = DarkTheme.MakeTextBox("2.0");
+
+            var p1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            p1.Children.Add(DarkTheme.MakeLabel("Start (s)", true, 10)); p1.Children.Add(_txtSpeedStart);
+            var p2 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            p2.Children.Add(DarkTheme.MakeLabel("End (s)", true, 10)); p2.Children.Add(_txtSpeedEnd);
+            var p3 = new StackPanel();
+            p3.Children.Add(DarkTheme.MakeLabel("Speed (x)", true, 10)); p3.Children.Add(_txtSpeedVal);
+            Grid.SetColumn(p1, 0); Grid.SetColumn(p2, 1); Grid.SetColumn(p3, 2);
+            szGrid.Children.Add(p1); szGrid.Children.Add(p2); szGrid.Children.Add(p3);
+            szBox.Children.Add(szGrid);
+
+            var szBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            var btnUseNowS = DarkTheme.MakeButton("In");
+            btnUseNowS.Margin = new Thickness(0, 0, 4, 0);
+            btnUseNowS.Click += (s, e) => { _txtSpeedStart.Text = TimeFormat.Invariant(_lastMpvTime); };
+            var btnUseNowE = DarkTheme.MakeButton("Out");
+            btnUseNowE.Margin = new Thickness(0, 0, 4, 0);
+            btnUseNowE.Click += (s, e) => { _txtSpeedEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
+            var btnAddSz = DarkTheme.MakeButton("+ Add Zone", true);
+            btnAddSz.Click += (s, e) =>
+            {
+                double st, en, spv;
+                if (double.TryParse(_txtSpeedStart.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out st) &&
+                    double.TryParse(_txtSpeedEnd.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out en) &&
+                    double.TryParse(_txtSpeedVal.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out spv) &&
+                    en > st + 0.05 && spv >= 0.25 && spv <= 4.0)
+                {
+                    _project.SpeedZones.Add(new SpeedSegment { StartSec = st, EndSec = en, Speed = spv });
+                    RefreshAllLists();
+                }
+            };
+            szBtns.Children.Add(btnUseNowS); szBtns.Children.Add(btnUseNowE); szBtns.Children.Add(btnAddSz);
+            szBox.Children.Add(szBtns);
+
+            _lstSpeedZones = new ListBox { Height = 80, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush };
+            szBox.Children.Add(_lstSpeedZones);
+            var btnDelSz = DarkTheme.MakeButton("Remove Selected Zone", false, true);
+            btnDelSz.Margin = new Thickness(0, 6, 0, 0);
+            btnDelSz.Click += (s, e) =>
+            {
+                int idx = _lstSpeedZones.SelectedIndex;
+                if (idx >= 0 && idx < _project.SpeedZones.Count) { _project.SpeedZones.RemoveAt(idx); RefreshAllLists(); }
+            };
+            szBox.Children.Add(btnDelSz);
+            sp.Children.Add(DarkTheme.MakeCard(szBox));
+
+            return MakeTab("Cut / Speed", sp);
+        }
+
+        private TabItem BuildTextTab()
+        {
+            var sp = new StackPanel();
+            var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            var btnAdd = DarkTheme.MakeButton("+ Add Text", true);
+            btnAdd.Margin = new Thickness(0, 0, 6, 0);
+            btnAdd.Click += (s, e) => AddNewTextOverlay();
+            var btnDel = DarkTheme.MakeButton("Delete", false, true);
+            btnDel.Click += (s, e) =>
+            {
+                int idx = _lstTexts.SelectedIndex;
+                if (idx >= 0 && idx < _project.Texts.Count) { _project.Texts.RemoveAt(idx); RefreshAllLists(); }
+            };
+            top.Children.Add(btnAdd); top.Children.Add(btnDel);
+            sp.Children.Add(top);
+
+            _lstTexts = new ListBox { Height = 72, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 0, 0, 6) };
+            _lstTexts.SelectionChanged += (s, e) => LoadSelectedTextToForm();
+            sp.Children.Add(_lstTexts);
+
+            var form = new StackPanel();
+            form.Children.Add(DarkTheme.MakeLabel("Text (Arabic / English / Emoji):", true, 11));
+            _txtOverlayContent = DarkTheme.MakeTextBox("", true);
+            _txtOverlayContent.Height = 54;
+            _txtOverlayContent.Margin = new Thickness(0, 2, 0, 6);
+            _txtOverlayContent.TextChanged += (s, e) => SaveFormToSelectedText();
+            form.Children.Add(_txtOverlayContent);
+
+            form.Children.Add(DarkTheme.MakeLabel("Font Family:", true, 11));
+            _cmbTextFont = DarkTheme.MakeComboBox();
+            foreach (var ff in Fonts.SystemFontFamilies.OrderBy(f => f.Source))
+                _cmbTextFont.Items.Add(ff.Source);
+            _cmbTextFont.SelectedItem = "Segoe UI";
+            _cmbTextFont.SelectionChanged += (s, e) => SaveFormToSelectedText();
+            _cmbTextFont.Margin = new Thickness(0, 2, 0, 6);
+            form.Children.Add(_cmbTextFont);
+
+            form.Children.Add(DarkTheme.MakeLabel("Font Size:", true, 11));
+            _sldTextSize = DarkTheme.MakeSlider(16, 140, 48, 2);
+            _sldTextSize.ValueChanged += (s, e) => SaveFormToSelectedText();
+            _sldTextSize.Margin = new Thickness(0, 2, 0, 6);
+            form.Children.Add(_sldTextSize);
+
+            var styleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            _chkTextBold = DarkTheme.MakeCheckBox("Bold", true);
+            _chkTextBold.Margin = new Thickness(0, 0, 10, 0);
+            _chkTextBold.Checked += (s, e) => SaveFormToSelectedText();
+            _chkTextBold.Unchecked += (s, e) => SaveFormToSelectedText();
+
+            _chkTextItalic = DarkTheme.MakeCheckBox("Italic", false);
+            _chkTextItalic.Margin = new Thickness(0, 0, 10, 0);
+            _chkTextItalic.Checked += (s, e) => SaveFormToSelectedText();
+            _chkTextItalic.Unchecked += (s, e) => SaveFormToSelectedText();
+
+            _btnTextColor = DarkTheme.MakeButton("Color");
+            _btnTextColor.Margin = new Thickness(0, 0, 4, 0);
+            _btnTextColor.Click += (s, e) => PickColorForText(false);
+
+            _btnOutlineColor = DarkTheme.MakeButton("Stroke");
+            _btnOutlineColor.Click += (s, e) => PickColorForText(true);
+
+            styleRow.Children.Add(_chkTextBold); styleRow.Children.Add(_chkTextItalic);
+            styleRow.Children.Add(_btnTextColor); styleRow.Children.Add(_btnOutlineColor);
+            form.Children.Add(styleRow);
+
+            form.Children.Add(DarkTheme.MakeLabel("Stroke Width:", true, 11));
+            _sldOutlineSize = DarkTheme.MakeSlider(0, 10, 3, 0.5);
+            _sldOutlineSize.ValueChanged += (s, e) => SaveFormToSelectedText();
+            _sldOutlineSize.Margin = new Thickness(0, 2, 0, 6);
+            form.Children.Add(_sldOutlineSize);
+
+            form.Children.Add(DarkTheme.MakeLabel("Box Opacity:", true, 11));
+            _sldBgOpacity = DarkTheme.MakeSlider(0, 1, 0, 0.05);
+            _sldBgOpacity.ValueChanged += (s, e) => SaveFormToSelectedText();
+            _sldBgOpacity.Margin = new Thickness(0, 2, 0, 6);
+            form.Children.Add(_sldBgOpacity);
+
+            var timeRow = new Grid();
+            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _txtTextStart = DarkTheme.MakeTextBox("0");
+            _txtTextEnd = DarkTheme.MakeTextBox("5");
+            _txtTextStart.TextChanged += (s, e) => SaveFormToSelectedText();
+            _txtTextEnd.TextChanged += (s, e) => SaveFormToSelectedText();
+
+            var tp1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            tp1.Children.Add(DarkTheme.MakeLabel("In (s):", true, 10)); tp1.Children.Add(_txtTextStart);
+            var tp2 = new StackPanel();
+            tp2.Children.Add(DarkTheme.MakeLabel("Out (s):", true, 10)); tp2.Children.Add(_txtTextEnd);
+            Grid.SetColumn(tp1, 0); Grid.SetColumn(tp2, 1);
+            timeRow.Children.Add(tp1); timeRow.Children.Add(tp2);
+            form.Children.Add(timeRow);
+
+            var tBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            var bSt = DarkTheme.MakeButton("In = Now"); bSt.Margin = new Thickness(0, 0, 4, 0);
+            bSt.Click += (s, e) => { _txtTextStart.Text = TimeFormat.Invariant(_lastMpvTime); };
+            var bEn = DarkTheme.MakeButton("Out = Now"); bEn.Margin = new Thickness(0, 0, 4, 0);
+            bEn.Click += (s, e) => { _txtTextEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
+            var bFull = DarkTheme.MakeButton("Full Clip");
+            bFull.Click += (s, e) => { _txtTextStart.Text = "0"; _txtTextEnd.Text = TimeFormat.Invariant(_project.Source.DurationSec); };
+            tBtns.Children.Add(bSt); tBtns.Children.Add(bEn); tBtns.Children.Add(bFull);
+            form.Children.Add(tBtns);
+
+            sp.Children.Add(DarkTheme.MakeCard(form));
+            return MakeTab("Text", sp);
+        }
+
+        private TabItem BuildImageTab()
+        {
+            var sp = new StackPanel();
+            var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            var btnAdd = DarkTheme.MakeButton("+ Add Image...", true);
+            btnAdd.Margin = new Thickness(0, 0, 6, 0);
+            btnAdd.Click += (s, e) => AddNewImageOverlay();
+            var btnDel = DarkTheme.MakeButton("Delete", false, true);
+            btnDel.Click += (s, e) =>
+            {
+                int idx = _lstImages.SelectedIndex;
+                if (idx >= 0 && idx < _project.Images.Count) { _project.Images.RemoveAt(idx); RefreshAllLists(); }
+            };
+            top.Children.Add(btnAdd); top.Children.Add(btnDel);
+            sp.Children.Add(top);
+
+            _lstImages = new ListBox { Height = 82, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 0, 0, 6) };
+            _lstImages.SelectionChanged += (s, e) => LoadSelectedImageToForm();
+            sp.Children.Add(_lstImages);
+
+            var form = new StackPanel();
+            form.Children.Add(DarkTheme.MakeLabel("Opacity:", true, 11));
+            _sldImgOpacity = DarkTheme.MakeSlider(0.1, 1.0, 1.0, 0.05);
+            _sldImgOpacity.ValueChanged += (s, e) => SaveFormToSelectedImage();
+            _sldImgOpacity.Margin = new Thickness(0, 2, 0, 8);
+            form.Children.Add(_sldImgOpacity);
+
+            var sizeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            var btnShrink = DarkTheme.MakeButton("Scale -"); btnShrink.Margin = new Thickness(0, 0, 4, 0);
+            btnShrink.Click += (s, e) => ResizeSelectedImage(0.85);
+            var btnGrow = DarkTheme.MakeButton("Scale +");
+            btnGrow.Click += (s, e) => ResizeSelectedImage(1.15);
+            sizeRow.Children.Add(btnShrink); sizeRow.Children.Add(btnGrow);
+            form.Children.Add(sizeRow);
+
+            var timeRow = new Grid();
+            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            timeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _txtImgStart = DarkTheme.MakeTextBox("0");
+            _txtImgEnd = DarkTheme.MakeTextBox("5");
+            _txtImgStart.TextChanged += (s, e) => SaveFormToSelectedImage();
+            _txtImgEnd.TextChanged += (s, e) => SaveFormToSelectedImage();
+            var tp1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            tp1.Children.Add(DarkTheme.MakeLabel("In (s):", true, 10)); tp1.Children.Add(_txtImgStart);
+            var tp2 = new StackPanel();
+            tp2.Children.Add(DarkTheme.MakeLabel("Out (s):", true, 10)); tp2.Children.Add(_txtImgEnd);
+            Grid.SetColumn(tp1, 0); Grid.SetColumn(tp2, 1);
+            timeRow.Children.Add(tp1); timeRow.Children.Add(tp2);
+            form.Children.Add(timeRow);
+
+            var tBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            var bSt = DarkTheme.MakeButton("In = Now"); bSt.Margin = new Thickness(0, 0, 4, 0);
+            bSt.Click += (s, e) => { _txtImgStart.Text = TimeFormat.Invariant(_lastMpvTime); };
+            var bEn = DarkTheme.MakeButton("Out = Now"); bEn.Margin = new Thickness(0, 0, 4, 0);
+            bEn.Click += (s, e) => { _txtImgEnd.Text = TimeFormat.Invariant(_lastMpvTime); };
+            var bFull = DarkTheme.MakeButton("Full Clip");
+            bFull.Click += (s, e) => { _txtImgStart.Text = "0"; _txtImgEnd.Text = TimeFormat.Invariant(_project.Source.DurationSec); };
+            tBtns.Children.Add(bSt); tBtns.Children.Add(bEn); tBtns.Children.Add(bFull);
+            form.Children.Add(tBtns);
+
+            sp.Children.Add(DarkTheme.MakeCard(form));
+            return MakeTab("Images", sp);
+        }
+
+        private TabItem BuildEffectsTab()
+        {
+            var sp = new StackPanel();
+
+            var blurCard = new StackPanel();
+            blurCard.Children.Add(DarkTheme.MakeLabel("Gaussian Blur / Censor Boxes", false, 12, true));
+            var bTop = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
+            var btnAddBlur = DarkTheme.MakeButton("+ Add Blur", true); btnAddBlur.Margin = new Thickness(0, 0, 6, 0);
+            btnAddBlur.Click += (s, e) => AddNewBlurBox();
+            var btnDelBlur = DarkTheme.MakeButton("Delete", false, true);
+            btnDelBlur.Click += (s, e) =>
+            {
+                int idx = _lstBlurs.SelectedIndex;
+                if (idx >= 0 && idx < _project.Blurs.Count) { _project.Blurs.RemoveAt(idx); RefreshAllLists(); }
+            };
+            bTop.Children.Add(btnAddBlur); bTop.Children.Add(btnDelBlur);
+            blurCard.Children.Add(bTop);
+
+            _lstBlurs = new ListBox { Height = 60, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 0, 0, 6) };
+            _lstBlurs.SelectionChanged += (s, e) => LoadSelectedBlurToForm();
+            blurCard.Children.Add(_lstBlurs);
+
+            blurCard.Children.Add(DarkTheme.MakeLabel("Blurriness:", true, 11));
+            _sldBlurStrength = DarkTheme.MakeSlider(4, 45, 18, 1);
+            _sldBlurStrength.ValueChanged += (s, e) => SaveFormToSelectedBlur();
+            blurCard.Children.Add(_sldBlurStrength);
+
+            var btRow = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+            btRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _txtBlurStart = DarkTheme.MakeTextBox("0");
+            _txtBlurEnd = DarkTheme.MakeTextBox("5");
+            _txtBlurStart.TextChanged += (s, e) => SaveFormToSelectedBlur();
+            _txtBlurEnd.TextChanged += (s, e) => SaveFormToSelectedBlur();
+            var bp1 = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
+            bp1.Children.Add(DarkTheme.MakeLabel("In (s):", true, 10)); bp1.Children.Add(_txtBlurStart);
+            var bp2 = new StackPanel();
+            bp2.Children.Add(DarkTheme.MakeLabel("Out (s):", true, 10)); bp2.Children.Add(_txtBlurEnd);
+            Grid.SetColumn(bp1, 0); Grid.SetColumn(bp2, 1);
+            btRow.Children.Add(bp1); btRow.Children.Add(bp2);
+            blurCard.Children.Add(btRow);
+            sp.Children.Add(DarkTheme.MakeCard(blurCard));
+
+            var cropCard = new StackPanel();
+            cropCard.Children.Add(DarkTheme.MakeLabel("Transform & Region of Interest", false, 12, true));
+            _chkCropEnable = DarkTheme.MakeCheckBox("Enable Crop Box", false);
+            _chkCropEnable.Margin = new Thickness(0, 6, 0, 6);
+            _chkCropEnable.Checked += (s, e) => { _project.Crop.Enabled = true; RefreshOverlayNow(); };
+            _chkCropEnable.Unchecked += (s, e) => { _project.Crop.Enabled = false; RefreshOverlayNow(); };
+            cropCard.Children.Add(_chkCropEnable);
+
+            var cropPresets = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            AddAspectButton(cropPresets, "16:9", 16.0 / 9.0);
+            AddAspectButton(cropPresets, "9:16", 9.0 / 16.0);
+            AddAspectButton(cropPresets, "1:1", 1.0);
+            AddAspectButton(cropPresets, "4:3", 4.0 / 3.0);
+            cropCard.Children.Add(cropPresets);
+
+            var rotRow = new StackPanel { Orientation = Orientation.Horizontal };
+            rotRow.Children.Add(DarkTheme.MakeLabel("Rotate:", true, 11));
+            _cmbRotate = DarkTheme.MakeComboBox();
+            _cmbRotate.Width = 70; _cmbRotate.Margin = new Thickness(6, 0, 8, 0);
+            foreach (var r in new[] { "0°", "90°", "180°", "270°" }) _cmbRotate.Items.Add(r);
+            _cmbRotate.SelectedIndex = 0;
+            _cmbRotate.SelectionChanged += (s, e) => { _project.Crop.RotationDeg = _cmbRotate.SelectedIndex * 90; };
+            _chkFlipH = DarkTheme.MakeCheckBox("Flip H", false); _chkFlipH.Margin = new Thickness(0, 0, 6, 0);
+            _chkFlipH.Checked += (s, e) => _project.Crop.FlipH = true;
+            _chkFlipH.Unchecked += (s, e) => _project.Crop.FlipH = false;
+            _chkFlipV = DarkTheme.MakeCheckBox("Flip V", false);
+            _chkFlipV.Checked += (s, e) => _project.Crop.FlipV = true;
+            _chkFlipV.Unchecked += (s, e) => _project.Crop.FlipV = false;
+            rotRow.Children.Add(_cmbRotate); rotRow.Children.Add(_chkFlipH); rotRow.Children.Add(_chkFlipV);
+            cropCard.Children.Add(rotRow);
+            sp.Children.Add(DarkTheme.MakeCard(cropCard));
+
+            var colCard = new StackPanel();
+            colCard.Children.Add(DarkTheme.MakeLabel("Color & Opacity Fades", false, 12, true));
+            _sldBright = DarkTheme.MakeSlider(-0.4, 0.4, 0, 0.02);
+            _sldContrast = DarkTheme.MakeSlider(0.5, 2.0, 1.0, 0.05);
+            _sldSat = DarkTheme.MakeSlider(0.0, 2.5, 1.0, 0.05);
+            _sldFadeIn = DarkTheme.MakeSlider(0, 5, 0, 0.25);
+            _sldFadeOut = DarkTheme.MakeSlider(0, 5, 0, 0.25);
+
+            _sldBright.ValueChanged += (s, e) => { _project.Color.Brightness = _sldBright.Value; };
+            _sldContrast.ValueChanged += (s, e) => { _project.Color.Contrast = _sldContrast.Value; };
+            _sldSat.ValueChanged += (s, e) => { _project.Color.Saturation = _sldSat.Value; };
+            _sldFadeIn.ValueChanged += (s, e) => { _project.Color.FadeInSec = _sldFadeIn.Value; };
+            _sldFadeOut.ValueChanged += (s, e) => { _project.Color.FadeOutSec = _sldFadeOut.Value; };
+
+            colCard.Children.Add(DarkTheme.MakeLabel("Brightness:", true, 11)); colCard.Children.Add(_sldBright);
+            colCard.Children.Add(DarkTheme.MakeLabel("Contrast:", true, 11)); colCard.Children.Add(_sldContrast);
+            colCard.Children.Add(DarkTheme.MakeLabel("Saturation:", true, 11)); colCard.Children.Add(_sldSat);
+            colCard.Children.Add(DarkTheme.MakeLabel("Fade In (s):", true, 11)); colCard.Children.Add(_sldFadeIn);
+            colCard.Children.Add(DarkTheme.MakeLabel("Fade Out (s):", true, 11)); colCard.Children.Add(_sldFadeOut);
+
+            var btnResetCol = DarkTheme.MakeButton("Reset Color & Fades");
+            btnResetCol.Margin = new Thickness(0, 6, 0, 0);
+            btnResetCol.Click += (s, e) =>
+            {
+                _sldBright.Value = 0; _sldContrast.Value = 1.0; _sldSat.Value = 1.0;
+                _sldFadeIn.Value = 0; _sldFadeOut.Value = 0;
+            };
+            colCard.Children.Add(btnResetCol);
+            sp.Children.Add(DarkTheme.MakeCard(colCard));
+
+            return MakeTab("Effects / Crop", sp);
         }
 
         private void AddAspectButton(StackPanel parent, string label, double targetAspect)
@@ -903,15 +958,17 @@ namespace SoloEditor.UI
                 _project = new EditorProject(info);
                 _timeline.SetProject(_project);
 
-                _lblHeaderInfo.Text = string.Format("{0}  •  {1}x{2}  •  {3:0.#} fps  •  Video ~{4} kbps  •  {5} Audio Track(s)",
+                _lblHeaderInfo.Text = string.Format("{0}  ({1}×{2} @ {3:0.#}fps)",
+                    Path.GetFileName(_inputFilePath), info.Width, info.Height, info.Fps);
+
+                _lblSourceMetaCard.Text = string.Format("File: {0}\nResolution: {1}×{2} ({3:0.#} fps)\nVideo Bitrate: ~{4} kbps ({5})\nAudio Tracks: {6}",
                     Path.GetFileName(_inputFilePath),
                     info.Width, info.Height, info.Fps,
-                    info.VideoBitrateKbps,
+                    info.VideoBitrateKbps, (info.VideoCodec ?? "").ToUpperInvariant(),
                     info.AudioTracks.Count);
 
                 PopulateAudioTracksUi();
 
-                // Setup Overlay Window
                 _overlayWindow = new OverlayCanvasWindow { Owner = this };
                 _overlayWindow.BackgroundClicked += () => { if (_mpv != null) _mpv.TogglePause(); };
                 _overlayWindow.OverlayModified += () => { RefreshAllLists(); };
@@ -919,7 +976,6 @@ namespace SoloEditor.UI
                 _overlayWindow.Show();
                 SyncOverlayPosition();
 
-                // Start embedded mpv
                 _mpv = new MpvIpcHost();
                 _mpv.TimeChanged += t => Dispatcher.BeginInvoke(new Action(() => OnMpvTimeChanged(t)));
                 _mpv.PauseChanged += p => Dispatcher.BeginInvoke(new Action(() =>
@@ -934,7 +990,6 @@ namespace SoloEditor.UI
                 _lastMpvTime = _initialStartSec;
                 RefreshTimeLabel();
 
-                // Detect GPU hardware encoders in background
                 Task.Run(() =>
                 {
                     var encs = MediaProbeService.DetectAvailableH264Encoders();
@@ -975,16 +1030,16 @@ namespace SoloEditor.UI
                 topRow.Children.Add(chk); topRow.Children.Add(txtName);
                 card.Children.Add(topRow);
 
-                var metaRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
-                metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+                var metaRow = new Grid { Margin = new Thickness(0, 5, 0, 0) };
+                metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
                 metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+                metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
 
                 string codecStr = string.Format("{0} {1}k", (tr.Codec ?? "").ToUpperInvariant(), tr.BitrateKbps);
                 metaRow.Children.Add(DarkTheme.MakeLabel(codecStr, true, 10));
 
                 var sldVol = DarkTheme.MakeSlider(0, 2.0, tr.Volume, 0.05);
-                var lblPct = DarkTheme.MakeLabel(string.Format("{0}%", (int)(tr.Volume * 100)), false, 11);
+                var lblPct = DarkTheme.MakeLabel(string.Format("{0}%", (int)(tr.Volume * 100)), false, 10.5);
                 sldVol.ValueChanged += (s, e) =>
                 {
                     tr.Volume = sldVol.Value;
@@ -1006,11 +1061,11 @@ namespace SoloEditor.UI
             if (_overlayWindow == null || _wfHost == null || PresentationSource.FromVisual(_wfHost) == null) return;
             try
             {
-                System.Windows.Point pt = _wfHost.PointToScreen(new System.Windows.Point(0, 0));
+                Point pt = _wfHost.PointToScreen(new Point(0, 0));
                 var source = PresentationSource.FromVisual(this);
                 double dpiX = source != null ? source.CompositionTarget.TransformToDevice.M11 : 1.0;
                 double dpiY = source != null ? source.CompositionTarget.TransformToDevice.M22 : 1.0;
-                _overlayWindow.SyncPosition(new System.Windows.Point(pt.X / dpiX, pt.Y / dpiY), _wfHost.ActualWidth, _wfHost.ActualHeight);
+                _overlayWindow.SyncPosition(new Point(pt.X / dpiX, pt.Y / dpiY), _wfHost.ActualWidth, _wfHost.ActualHeight);
             }
             catch { }
         }
@@ -1030,36 +1085,17 @@ namespace SoloEditor.UI
             if (_project == null || _mpv == null || _chkPreviewEdits.IsChecked != true || _mpv.IsPaused || _isSeekingCutSkip)
                 return;
 
-            // Live skip trimmed bounds and cut segments during preview playback
-            if (t < _project.TrimStartSec - 0.05)
-            {
-                JumpPreview(_project.TrimStartSec);
-                return;
-            }
-            if (t >= _project.TrimEndSec - 0.05)
-            {
-                _mpv.Pause();
-                JumpPreview(_project.TrimStartSec);
-                return;
-            }
+            if (t < _project.TrimStartSec - 0.05) { JumpPreview(_project.TrimStartSec); return; }
+            if (t >= _project.TrimEndSec - 0.05) { _mpv.Pause(); JumpPreview(_project.TrimStartSec); return; }
             foreach (var cut in _project.Cuts)
             {
-                if (t >= cut.StartSec && t < cut.EndSec - 0.05)
-                {
-                    JumpPreview(cut.EndSec);
-                    return;
-                }
+                if (t >= cut.StartSec && t < cut.EndSec - 0.05) { JumpPreview(cut.EndSec); return; }
             }
 
-            // Live preview speed zone
             double targetSpd = _project.GlobalSpeed;
             foreach (var sz in _project.SpeedZones)
             {
-                if (t >= sz.StartSec && t <= sz.EndSec)
-                {
-                    targetSpd = sz.Speed;
-                    break;
-                }
+                if (t >= sz.StartSec && t <= sz.EndSec) { targetSpd = sz.Speed; break; }
             }
             _mpv.SetSpeed(targetSpd);
         }
@@ -1076,7 +1112,8 @@ namespace SoloEditor.UI
         {
             if (_project == null) return;
             double outDur = _project.ComputeTotalOutputDuration();
-            _lblTimeDisplay.Text = string.Format("{0}  /  Out: {1}", TimeFormat.FormatFull(_lastMpvTime), TimeFormat.FormatFull(outDur));
+            _lblTimeDisplay.Text = TimeFormat.FormatFull(_lastMpvTime);
+            _lblOutDuration.Text = string.Format(" / Out: {0}", TimeFormat.FormatFull(outDur));
         }
 
         private void SetTrimStart(double sec)
@@ -1098,7 +1135,7 @@ namespace SoloEditor.UI
         private void MarkCutIn(double sec)
         {
             _pendingCutIn = sec;
-            _lblCutStatus.Text = string.Format("Cut Start marked at {0}", TimeFormat.FormatFull(sec));
+            _lblCutStatus.Text = string.Format("Cut Start marked at {0} — move playhead & click Cut End", TimeFormat.FormatFull(sec));
             _lblCutStatus.Foreground = DarkTheme.Warning;
         }
 
@@ -1107,7 +1144,7 @@ namespace SoloEditor.UI
             if (_project == null) return;
             if (_pendingCutIn < 0)
             {
-                MessageBox.Show(this, "Click 'Mark Cut Start' first at the beginning of the section you want to delete.", "Cut Segment", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "Click 'Cut Start' first at the beginning of the section you want to remove.", "Cut Segment", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             double a = Math.Min(_pendingCutIn, sec);
@@ -1116,7 +1153,7 @@ namespace SoloEditor.UI
 
             _project.Cuts.Add(new CutSegment { StartSec = a, EndSec = b });
             _pendingCutIn = -1;
-            _lblCutStatus.Text = "Cut added!";
+            _lblCutStatus.Text = "Middle cut added!";
             _lblCutStatus.Foreground = DarkTheme.Success;
             RefreshAllLists();
         }
@@ -1131,6 +1168,7 @@ namespace SoloEditor.UI
             var txt = new TextOverlay { StartSec = s, EndSec = e };
             _project.Texts.Add(txt);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = txt.Id;
+            _timeline.SetSelectedLayer(txt.Id);
             RefreshAllLists();
             _lstTexts.SelectedIndex = _project.Texts.Count - 1;
         }
@@ -1158,6 +1196,7 @@ namespace SoloEditor.UI
             };
             _project.Images.Add(img);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = img.Id;
+            _timeline.SetSelectedLayer(img.Id);
             RefreshAllLists();
             _lstImages.SelectedIndex = _project.Images.Count - 1;
         }
@@ -1172,12 +1211,15 @@ namespace SoloEditor.UI
             var blur = new BlurBox { StartSec = s, EndSec = e };
             _project.Blurs.Add(blur);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = blur.Id;
+            _timeline.SetSelectedLayer(blur.Id);
             RefreshAllLists();
             _lstBlurs.SelectedIndex = _project.Blurs.Count - 1;
         }
 
         private void OnOverlayItemSelected(string id)
         {
+            if (_overlayWindow != null) _overlayWindow.SelectedItemId = id;
+            _timeline.SetSelectedLayer(id);
             for (int i = 0; i < _project.Texts.Count; i++)
                 if (_project.Texts[i].Id == id) { _tabs.SelectedIndex = 1; _lstTexts.SelectedIndex = i; return; }
             for (int i = 0; i < _project.Images.Count; i++)
@@ -1202,6 +1244,7 @@ namespace SoloEditor.UI
             _txtTextStart.Text = TimeFormat.Invariant(t.StartSec);
             _txtTextEnd.Text = TimeFormat.Invariant(t.EndSec);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = t.Id;
+            _timeline.SetSelectedLayer(t.Id);
             _updatingTextUi = false;
             RefreshOverlayNow();
         }
@@ -1254,6 +1297,7 @@ namespace SoloEditor.UI
             _txtImgStart.Text = TimeFormat.Invariant(im.StartSec);
             _txtImgEnd.Text = TimeFormat.Invariant(im.EndSec);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = im.Id;
+            _timeline.SetSelectedLayer(im.Id);
             _updatingImgUi = false;
             RefreshOverlayNow();
         }
@@ -1293,6 +1337,7 @@ namespace SoloEditor.UI
             _txtBlurStart.Text = TimeFormat.Invariant(bl.StartSec);
             _txtBlurEnd.Text = TimeFormat.Invariant(bl.EndSec);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = bl.Id;
+            _timeline.SetSelectedLayer(bl.Id);
             _updatingEffectUi = false;
             RefreshOverlayNow();
         }
@@ -1365,7 +1410,7 @@ namespace SoloEditor.UI
             _sldBright.Value = 0; _sldContrast.Value = 1.0; _sldSat.Value = 1.0;
             _sldFadeIn.Value = 0; _sldFadeOut.Value = 0;
             _pendingCutIn = -1;
-            _lblCutStatus.Text = "";
+            _lblCutStatus.Text = "Reset complete.";
             RefreshAllLists();
         }
 

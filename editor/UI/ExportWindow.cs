@@ -74,9 +74,9 @@ namespace SoloEditor.UI
 
             Title = "Export Video — Solo Editor";
             Width = 560;
-            Height = 670;
+            Height = 695;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            Background = DarkTheme.BgWindow;
+            DarkTheme.ApplyBorderlessChrome(this, 36);
             ResizeMode = ResizeMode.NoResize;
 
             BuildUi();
@@ -86,12 +86,44 @@ namespace SoloEditor.UI
 
         private void BuildUi()
         {
-            var root = new StackPanel { Margin = new Thickness(16) };
+            var outerBorder = new Border
+            {
+                BorderBrush = DarkTheme.BorderBrush,
+                BorderThickness = new Thickness(1),
+                Background = DarkTheme.BgWindow
+            };
+            var frameGrid = new Grid();
+            frameGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
+            frameGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            // Header
-            root.Children.Add(DarkTheme.MakeLabel("Export & Quality Settings", false, 16, true));
-            var sub = DarkTheme.MakeLabel("Full control over format, bitrate, audio tracks & names", true, 11);
-            sub.Margin = new Thickness(0, 2, 0, 12);
+            // Custom Solo Player Top Bar
+            var topBar = new Border
+            {
+                Background = DarkTheme.BgHeader,
+                BorderBrush = DarkTheme.BorderBrush,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(12, 0, 6, 0)
+            };
+            var topDock = new DockPanel();
+            var titleLbl = DarkTheme.MakeLabel("Export Video & Quality Control", false, 12, true);
+            DockPanel.SetDock(titleLbl, Dock.Left);
+            topDock.Children.Add(titleLbl);
+
+            var closeWin = DarkTheme.MakeWindowChromeButton("✕", true);
+            closeWin.Click += (s, e) => Close();
+            DockPanel.SetDock(closeWin, Dock.Right);
+            topDock.Children.Add(closeWin);
+            topBar.Child = topDock;
+            Grid.SetRow(topBar, 0);
+            frameGrid.Children.Add(topBar);
+
+            var root = new StackPanel { Margin = new Thickness(14) };
+            Grid.SetRow(root, 1);
+            frameGrid.Children.Add(root);
+            outerBorder.Child = frameGrid;
+
+            var sub = DarkTheme.MakeLabel("Full control over format, video/audio bitrate, tracks & track names", true, 11);
+            sub.Margin = new Thickness(0, 0, 0, 10);
             root.Children.Add(sub);
 
             // 1. Format & Output Path
@@ -395,7 +427,7 @@ namespace SoloEditor.UI
             btnBar.Children.Add(_btnStart);
             root.Children.Add(btnBar);
 
-            Content = root;
+            Content = outerBorder;
         }
 
         private void SyncSettingsToUi()
