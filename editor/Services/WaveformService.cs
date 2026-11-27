@@ -1,7 +1,6 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
+using System.Diagnostics;
 using System.Threading.Tasks;
 
 namespace SoloEditor.Services
@@ -9,10 +8,11 @@ namespace SoloEditor.Services
     public static class WaveformService
     {
         /// <summary>
-        /// Extracts normalized amplitude peaks (0..1) for a specific audio stream index using ffmpeg.exe.
-        /// Runs quickly at 250 Hz mono PCM and downsamples into targetBuckets.
+        /// Extracts accurate normalized amplitude peaks (0..1) for an audio track using ffmpeg.exe.
+        /// Decodes at 8000 Hz mono s16le so voices, game audio transients, and clicks are preserved faithfully,
+        /// while truly silent tracks stay flat instead of amplifying background hiss.
         /// </summary>
-        public static async Task<float[]> ExtractTrackPeaksAsync(string filePath, int audioOrderIndex, int targetBuckets = 900)
+        public static async Task<float[]> ExtractTrackPeaksAsync(string filePath, int audioOrderIndex, int targetBuckets = 4000)
         {
             return await Task.Run(() =>
             {
@@ -22,7 +22,7 @@ namespace SoloEditor.Services
                     var psi = new ProcessStartInfo
                     {
                         FileName = ffmpeg,
-                        Arguments = string.Format("-hide_banner -loglevel error -i \"{0}\" -map 0:a:{1} -ac 1 -ar 250 -f s16le pipe:1",
+                        Arguments = string.Format("-hide_banner -loglevel error -i \"{0}\" -map 0:a:{1} -ac 1 -ar 8000 -f s16le pipe:1",
                             filePath, audioOrderIndex),
                         UseShellExecute = false,
                         RedirectStandardOutput = true,
@@ -30,52 +30,69 @@ namespace SoloEditor.Services
                         CreateNoWindow = true
                     };
 
-                    var samples = new List<float>(4096);
+                    byte[] raw;
                     using (var proc = Process.Start(psi))
                     {
                         using (var ms = new MemoryStream())
                         {
                             proc.StandardOutput.BaseStream.CopyTo(ms);
-                            proc.WaitForExit(15000);
-                            byte[] raw = ms.ToArray();
-                            int count = raw.Length / 2;
-                            for (int i = 0; i < count; i++)
-                            {
-                                short s = BitConverter.ToInt16(raw, i * 2);
-                                float norm = Math.Abs(s / 32768.0f);
-                                samples.Add(norm);
-                            }
+                            proc.WaitForExit(20000);
+                            raw = ms.ToArray();
                         }
                     }
 
-                    if (samples.Count == 0) return new float[0];
-                    int buckets = Math.Min(targetBuckets, Math.Max(40, samples.Count));
-                    var peaks = new float[buckets];
-                    double step = (double)samples.Count / buckets;
+                    int totalSamples = raw.Length / 2;
+                    if (totalSamples <= 0) return new float[0];
 
-                    float maxGlobal = 0.01f;
+                    int buckets = Math.Min(targetBuckets, Math.Max(60, totalSamples));
+                    var peaks = new float[buckets];
+                    double step = (double)totalSamples / buckets;
+
+                    float maxGlobal = 0f;
                     for (int b = 0; b < buckets; b++)
                     {
                         int start = (int)(b * step);
-                        int end = Math.Min(samples.Count, (int)((b + 1) * step));
-                        float p = 0f;
+                        int end = Math.Min(totalSamples, Math.Max(start + 1, (int)((b + 1) * step)));
+                        float maxAbs = 0f;
+                        double sumSq = 0.0;
+                        int n = 0;
+
                         for (int k = start; k < end; k++)
                         {
-                            if (samples[k] > p) p = samples[k];
+                            int bi = k * 2;
+                            short s = (short)(raw[bi] | (raw[bi + 1] << 8));
+                            float v = Math.Abs(s == short.MinValue ? 32768f : (float)s) / 32768.0f;
+                            if (v > maxAbs) maxAbs = v;
+                            sumSq += v * v;
+                            n++;
                         }
-                        peaks[b] = p;
-                        if (p > maxGlobal) maxGlobal = p;
+
+                        float rms = n > 0 ? (float)Math.Sqrt(sumSq / n) : 0f;
+                        // Blend transient peak with RMS energy for authentic CapCut / AE waveform appearance
+                        float combined = maxAbs * 0.65f + rms * 0.55f;
+                        if (combined > 1.0f) combined = 1.0f;
+                        peaks[b] = combined;
+                        if (combined > maxGlobal) maxGlobal = combined;
                     }
 
-                    // Normalize cleanly so quiet tracks are still clearly visible
-                    if (maxGlobal > 0.02f && maxGlobal < 0.85f)
+                    // Only gently normalize when track actually contains real signal (> -30 dB), keep dead-quiet tracks flat
+                    if (maxGlobal > 0.03f && maxGlobal < 0.78f)
                     {
-                        float gain = 0.9f / maxGlobal;
+                        float gain = Math.Min(3.5f, 0.88f / maxGlobal);
                         for (int b = 0; b < buckets; b++)
                         {
                             peaks[b] = Math.Min(1.0f, peaks[b] * gain);
                         }
                     }
+                    else if (maxGlobal <= 0.03f)
+                    {
+                        // Keep quiet noise floor near zero visually
+                        for (int b = 0; b < buckets; b++)
+                        {
+                            if (peaks[b] < 0.008f) peaks[b] = 0f;
+                        }
+                    }
+
                     return peaks;
                 }
                 catch

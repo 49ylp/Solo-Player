@@ -333,9 +333,15 @@ namespace SoloEditor.Services
             // --- VIDEO FILTERGRAPH ---
             if (!isAudioOnly)
             {
-                // 1) Timeline slices (trim + speed + per-clip zoom)
+                // 1) Timeline slices (trim + speed + per-clip zoom + timeline gaps)
                 bool anyClipCustomScale = slices.Any(sl => sl.ScalePercent > 100.5);
-                if (slices.Count == 1 && slices[0].SourceStart <= 0.01 &&
+                bool hasVideoGap = (slices.Count == 0 || slices[0].OutputStart > 0.02 || slices[slices.Count - 1].OutputEnd < totalOutDur - 0.05);
+                for (int k = 1; k < slices.Count && !hasVideoGap; k++)
+                {
+                    if (slices[k].OutputStart - slices[k - 1].OutputEnd > 0.02) hasVideoGap = true;
+                }
+
+                if (slices.Count == 1 && !hasVideoGap && slices[0].SourceStart <= 0.01 &&
                     slices[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
                     Math.Abs(slices[0].Speed - 1.0) < 0.001 && !anyClipCustomScale)
                 {
@@ -344,23 +350,45 @@ namespace SoloEditor.Services
                 else
                 {
                     var vConcatIns = new StringBuilder();
+                    int vSegCount = 0;
+                    double vCursor = 0.0;
+                    double vFps = project.Source.Fps > 1.0 ? project.Source.Fps : 30.0;
+
                     for (int k = 0; k < slices.Count; k++)
                     {
                         var sl = slices[k];
+                        if (sl.OutputStart > vCursor + 0.02)
+                        {
+                            double gapDur = sl.OutputStart - vCursor;
+                            fc.AppendFormat("color=c=black:s={0}x{1}:r={2}:d={3},setsar=1[vseg_{4}];",
+                                srcW, srcH, TimeFormat.Invariant(vFps), TimeFormat.Invariant(gapDur), vSegCount);
+                            vConcatIns.AppendFormat("[vseg_{0}]", vSegCount++);
+                        }
+
                         string ptsFactor = TimeFormat.Invariant(1.0 / sl.Speed);
-                        string zoomFilter = "";
+                        string zoomFilter = ",setsar=1";
                         if (sl.ScalePercent > 100.5)
                         {
                             double z = sl.ScalePercent / 100.0;
                             int zw = MakeEven((int)Math.Round(srcW * z));
                             int zh = MakeEven((int)Math.Round(srcH * z));
-                            zoomFilter = string.Format(",scale={0}:{1}:flags=lanczos,crop={2}:{3}", zw, zh, srcW, srcH);
+                            zoomFilter = string.Format(",scale={0}:{1}:flags=lanczos,crop={2}:{3},setsar=1", zw, zh, srcW, srcH);
                         }
-                        fc.AppendFormat("[0:v]trim=start={0}:end={1},setpts=(PTS-STARTPTS)*{2}{3}[vs{4}];",
-                            TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, zoomFilter, k);
-                        vConcatIns.AppendFormat("[vs{0}]", k);
+                        fc.AppendFormat("[0:v]trim=start={0}:end={1},setpts=(PTS-STARTPTS)*{2}{3}[vseg_{4}];",
+                            TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, zoomFilter, vSegCount);
+                        vConcatIns.AppendFormat("[vseg_{0}]", vSegCount++);
+                        vCursor = sl.OutputEnd;
                     }
-                    fc.AppendFormat("{0}concat=n={1}:v=1:a=0[vcat];", vConcatIns.ToString(), slices.Count);
+
+                    if (totalOutDur > vCursor + 0.03)
+                    {
+                        double tailGap = totalOutDur - vCursor;
+                        fc.AppendFormat("color=c=black:s={0}x{1}:r={2}:d={3},setsar=1[vseg_{4}];",
+                            srcW, srcH, TimeFormat.Invariant(vFps), TimeFormat.Invariant(tailGap), vSegCount);
+                        vConcatIns.AppendFormat("[vseg_{0}]", vSegCount++);
+                    }
+
+                    fc.AppendFormat("{0}concat=n={1}:v=1:a=0[vcat];", vConcatIns.ToString(), vSegCount);
                 }
 
                 lastV = "vcat";
@@ -515,28 +543,58 @@ namespace SoloEditor.Services
                 for (int t = 0; t < tracks.Count; t++)
                 {
                     var tr = tracks[t];
-                    if (slices.Count == 1 && slices[0].SourceStart <= 0.01 &&
-                        slices[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
-                        Math.Abs(slices[0].Speed - 1.0) < 0.001)
+                    var aClips = (tr.Clips != null) ? tr.Clips.Where(ac => ac.SourceDuration > 0.02).OrderBy(ac => ac.TimelineStart).ToList() : new List<AudioClipItem>();
+                    bool fullSingle = (aClips.Count == 1 && aClips[0].TimelineStart <= 0.02 &&
+                        aClips[0].SourceStart <= 0.01 && aClips[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
+                        Math.Abs(aClips[0].Speed - 1.0) < 0.001 && Math.Abs(totalOutDur - project.Source.DurationSec) <= 0.05);
+
+                    if (fullSingle)
                     {
                         fc.AppendFormat("[0:a:{0}]asetpts=PTS-STARTPTS[acat_{1}];", tr.AudioOrderIndex, t);
+                    }
+                    else if (aClips.Count == 0)
+                    {
+                        double silDur = Math.Max(0.2, totalOutDur);
+                        fc.AppendFormat("anullsrc=r=48000:cl=stereo,atrim=start=0:end={0},asetpts=PTS-STARTPTS[acat_{1}];",
+                            TimeFormat.Invariant(silDur), t);
                     }
                     else
                     {
                         var aConcatIns = new StringBuilder();
-                        for (int k = 0; k < slices.Count; k++)
+                        int aSegCount = 0;
+                        double aCursor = 0.0;
+
+                        for (int k = 0; k < aClips.Count; k++)
                         {
-                            var sl = slices[k];
-                            string atempo = BuildAtempoChain(sl.Speed);
-                            fc.AppendFormat("[0:a:{0}]atrim=start={1}:end={2},asetpts=PTS-STARTPTS{3}[as_{4}_{5}];",
+                            var ac = aClips[k];
+                            if (ac.TimelineStart > aCursor + 0.02)
+                            {
+                                double gapDur = ac.TimelineStart - aCursor;
+                                fc.AppendFormat("anullsrc=r=48000:cl=stereo,atrim=start=0:end={0},asetpts=PTS-STARTPTS[aseg_{1}_{2}];",
+                                    TimeFormat.Invariant(gapDur), t, aSegCount);
+                                aConcatIns.AppendFormat("[aseg_{0}_{1}]", t, aSegCount++);
+                            }
+                            string atempo = BuildAtempoChain(ac.Speed);
+                            fc.AppendFormat("[0:a:{0}]atrim=start={1}:end={2},asetpts=PTS-STARTPTS{3},aformat=sample_rates=48000:channel_layouts=stereo[aseg_{4}_{5}];",
                                 tr.AudioOrderIndex,
-                                TimeFormat.Invariant(sl.SourceStart),
-                                TimeFormat.Invariant(sl.SourceEnd),
+                                TimeFormat.Invariant(ac.SourceStart),
+                                TimeFormat.Invariant(ac.SourceEnd),
                                 atempo,
-                                t, k);
-                            aConcatIns.AppendFormat("[as_{0}_{1}]", t, k);
+                                t, aSegCount);
+                            aConcatIns.AppendFormat("[aseg_{0}_{1}]", t, aSegCount++);
+                            aCursor = ac.TimelineEnd;
                         }
-                        fc.AppendFormat("{0}concat=n={1}:v=0:a=1[acat_{2}];", aConcatIns.ToString(), slices.Count, t);
+
+                        if (totalOutDur > aCursor + 0.03)
+                        {
+                            double tailGap = totalOutDur - aCursor;
+                            fc.AppendFormat("anullsrc=r=48000:cl=stereo,atrim=start=0:end={0},asetpts=PTS-STARTPTS[aseg_{1}_{2}];",
+                                TimeFormat.Invariant(tailGap), t, aSegCount);
+                            aConcatIns.AppendFormat("[aseg_{0}_{1}]", t, aSegCount++);
+                        }
+
+                        fc.AppendFormat("{0}concat=n={1}:v=0:a=1,atrim=start=0:end={2},asetpts=PTS-STARTPTS[acat_{3}];",
+                            aConcatIns.ToString(), aSegCount, TimeFormat.Invariant(Math.Max(0.1, totalOutDur)), t);
                     }
 
                     string lastA = "acat_" + t;
