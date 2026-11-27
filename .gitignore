@@ -15,6 +15,8 @@ portable_config/watch_later/*
 portable_config/script-opts/audio_mixer_profiles.json
 portable_config/script-opts/controls_hidden.json
 portable_config/script-opts/seek_step.json
+portable_config/script-opts/updater_config.json
+portable_config/version.json
 
 # Screenshots & logs
 screenshots/*

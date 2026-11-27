@@ -13,6 +13,7 @@ local CUSTOM_LABELS = {
 	['button:rotator'] = 'Video Rotation',
 	['button:editor_launch'] = 'Video Editor',
 	['button:sleep_timer'] = 'Sleep Timer',
+	['button:updater'] = 'Updates & Auto-Update',
 	speed = 'Playback Speed Slider',
 	volume = 'Volume Bar',
 	subtitles = 'Subtitles Menu',
