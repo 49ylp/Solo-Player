@@ -1,0 +1,796 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using SoloEditor.Models;
+
+namespace SoloEditor.Services
+{
+    public class ExportProgress
+    {
+        public double Percent { get; set; }
+        public double CurrentSeconds { get; set; }
+        public double TotalSeconds { get; set; }
+        public string Speed { get; set; }
+        public string StatusText { get; set; }
+    }
+
+    public class FfmpegExporter
+    {
+        private static int MakeEven(int val)
+        {
+            if (val < 2) return 2;
+            return (val % 2 == 0) ? val : val - 1;
+        }
+
+        private static string EscapeMeta(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
+        private static string BuildEnableExpr(List<TimeRange> intervals)
+        {
+            if (intervals == null || intervals.Count == 0) return "0";
+            var parts = new List<string>();
+            foreach (var r in intervals)
+            {
+                parts.Add(string.Format("between(t,{0},{1})", TimeFormat.Invariant(r.Start), TimeFormat.Invariant(r.End)));
+            }
+            return string.Join("+", parts);
+        }
+
+        private static string BuildAtempoChain(double speed)
+        {
+            if (Math.Abs(speed - 1.0) < 0.001) return "";
+            var sb = new StringBuilder();
+            double rem = speed;
+            while (rem > 2.0)
+            {
+                sb.Append(",atempo=2.0");
+                rem /= 2.0;
+            }
+            while (rem < 0.5)
+            {
+                sb.Append(",atempo=0.5");
+                rem /= 0.5;
+            }
+            sb.AppendFormat(",atempo={0}", TimeFormat.Invariant(rem));
+            return sb.ToString();
+        }
+
+        public static long EstimateOutputBytes(EditorProject project, ExportSettings export)
+        {
+            double dur = project.ComputeTotalOutputDuration();
+            if (dur <= 0) return 0;
+
+            if (export.Format == "gif")
+            {
+                return (long)(dur * 1024 * 1024); // rough estimate
+            }
+
+            if (export.VideoQualityMode == VideoQualityMode.TargetSizeMB)
+            {
+                return (long)(export.TargetSizeMB * 1024.0 * 1024.0);
+            }
+
+            int vKbps = export.VideoBitrateKbps;
+            if (export.VideoQualityMode == VideoQualityMode.CRF)
+            {
+                int srcKbps = project.Source.VideoBitrateKbps > 0 ? project.Source.VideoBitrateKbps : 5000;
+                double factor = Math.Pow(2.0, (21.0 - export.VideoCrf) / 6.0);
+                vKbps = Math.Max(250, (int)(srcKbps * factor));
+            }
+
+            int aTracksCount = export.AudioExportMode == AudioExportMode.MixdownSingleTrack
+                ? 1
+                : Math.Max(0, project.Source.AudioTracks.Count(t => t.Included));
+            int aKbps = aTracksCount * export.AudioBitrateKbps;
+
+            double totalBits = (vKbps + aKbps) * 1000.0 * dur;
+            return (long)(totalBits / 8.0);
+        }
+
+        public static int ComputeTargetVideoBitrateKbps(EditorProject project, ExportSettings export)
+        {
+            double dur = project.ComputeTotalOutputDuration();
+            if (dur <= 0.1) dur = 1.0;
+
+            if (export.VideoQualityMode == VideoQualityMode.TargetSizeMB)
+            {
+                int aTracksCount = export.AudioExportMode == AudioExportMode.MixdownSingleTrack
+                    ? 1
+                    : project.Source.AudioTracks.Count(t => t.Included);
+                int aKbps = aTracksCount * export.AudioBitrateKbps;
+                double totalKbps = (export.TargetSizeMB * 8192.0) / dur;
+                return Math.Max(150, (int)Math.Floor(totalKbps - aKbps));
+            }
+
+            return Math.Max(100, export.VideoBitrateKbps);
+        }
+
+        public async Task ExportAsync(
+            EditorProject project,
+            ExportSettings export,
+            IProgress<ExportProgress> progress,
+            CancellationToken ct)
+        {
+            string ffmpeg = MediaProbeService.FindToolPath("ffmpeg.exe");
+            string tempDir = Path.Combine(Path.GetTempPath(), "SoloEditor_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var slices = project.BuildTimelineSlices();
+                if (slices.Count == 0)
+                    throw new InvalidOperationException("No kept video duration to export (check trim and cuts).");
+
+                double totalOutDur = slices[slices.Count - 1].OutputEnd;
+                bool isAudioOnly = (export.Format == "mp3" || export.Format == "m4a");
+                bool isLosslessCopy = !isAudioOnly && !project.RequiresReencode(export);
+
+                if (isLosslessCopy)
+                {
+                    await RunLosslessCopyAsync(ffmpeg, project, export, tempDir, totalOutDur, progress, ct);
+                }
+                else
+                {
+                    await RunFiltergraphExportAsync(ffmpeg, project, export, slices, tempDir, totalOutDur, progress, ct);
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private async Task RunLosslessCopyAsync(
+            string ffmpeg,
+            EditorProject project,
+            ExportSettings export,
+            string tempDir,
+            double totalOutDur,
+            IProgress<ExportProgress> progress,
+            CancellationToken ct)
+        {
+            var kept = project.ComputeKeptRanges();
+            var tracks = project.Source.AudioTracks.Where(t => t.Included).ToList();
+            bool isMp4OrMov = (export.Format == "mp4" || export.Format == "mov");
+
+            if (kept.Count == 1)
+            {
+                var r = kept[0];
+                var args = new StringBuilder();
+                args.Append("-y -hide_banner -progress pipe:1 -nostats ");
+                args.AppendFormat("-ss {0} -i \"{1}\" -t {2} ",
+                    TimeFormat.Invariant(r.Start), project.Source.FilePath, TimeFormat.Invariant(r.Duration));
+
+                args.Append("-map 0:v? ");
+                foreach (var tr in tracks)
+                {
+                    args.AppendFormat("-map 0:a:{0} ", tr.AudioOrderIndex);
+                }
+                if (export.Format == "mkv")
+                {
+                    args.Append("-map 0:s? ");
+                }
+
+                args.Append("-c copy -avoid_negative_ts make_zero -map_metadata 0 ");
+                if (isMp4OrMov) args.Append("-movflags use_metadata_tags ");
+                AppendAudioTrackMetadata(args, tracks);
+                args.AppendFormat("\"{0}\"", export.OutputPath);
+
+                await ExecuteFfmpegWithProgressAsync(ffmpeg, args.ToString(), totalOutDur, "Lossless fast cut...", progress, ct);
+            }
+            else
+            {
+                // Multi-segment lossless cut + concat
+                string segExt = (export.Format == "mkv") ? "mkv" : "mp4";
+                var concatTxt = new StringBuilder();
+
+                for (int i = 0; i < kept.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var r = kept[i];
+                    string segPath = Path.Combine(tempDir, string.Format("seg_{0}.{1}", i, segExt));
+                    var segArgs = new StringBuilder();
+                    segArgs.Append("-y -hide_banner -loglevel error ");
+                    segArgs.AppendFormat("-ss {0} -i \"{1}\" -t {2} ",
+                        TimeFormat.Invariant(r.Start), project.Source.FilePath, TimeFormat.Invariant(r.Duration));
+                    segArgs.Append("-map 0:v? ");
+                    foreach (var tr in tracks)
+                    {
+                        segArgs.AppendFormat("-map 0:a:{0} ", tr.AudioOrderIndex);
+                    }
+                    segArgs.Append("-c copy -avoid_negative_ts make_zero ");
+                    segArgs.AppendFormat("\"{0}\"", segPath);
+
+                    if (progress != null)
+                    {
+                        progress.Report(new ExportProgress
+                        {
+                            Percent = (i * 50.0) / kept.Count,
+                            StatusText = string.Format("Cutting segment {0}/{1}...", i + 1, kept.Count)
+                        });
+                    }
+                    await ExecuteFfmpegSimpleAsync(ffmpeg, segArgs.ToString(), ct);
+                    concatTxt.AppendFormat("file '{0}'\r\n", segPath.Replace("'", "'\\''"));
+                }
+
+                string listPath = Path.Combine(tempDir, "concat.txt");
+                File.WriteAllText(listPath, concatTxt.ToString(), new UTF8Encoding(false));
+
+                var mergeArgs = new StringBuilder();
+                mergeArgs.Append("-y -hide_banner -progress pipe:1 -nostats ");
+                mergeArgs.AppendFormat("-f concat -safe 0 -i \"{0}\" ", listPath);
+                mergeArgs.Append("-map 0 -c copy -map_metadata 0 ");
+                if (isMp4OrMov) mergeArgs.Append("-movflags use_metadata_tags ");
+                AppendAudioTrackMetadata(mergeArgs, tracks);
+                mergeArgs.AppendFormat("\"{0}\"", export.OutputPath);
+
+                await ExecuteFfmpegWithProgressAsync(ffmpeg, mergeArgs.ToString(), totalOutDur, "Merging segments cleanly...", progress, ct);
+            }
+        }
+
+        private async Task RunFiltergraphExportAsync(
+            string ffmpeg,
+            EditorProject project,
+            ExportSettings export,
+            List<TimelineSlice> slices,
+            string tempDir,
+            double totalOutDur,
+            IProgress<ExportProgress> progress,
+            CancellationToken ct)
+        {
+            bool isGif = (export.Format == "gif");
+            bool isAudioOnly = (export.Format == "mp3" || export.Format == "m4a");
+            bool isMp4OrMov = (export.Format == "mp4" || export.Format == "mov");
+
+            // Calculate exact output video dimensions
+            int srcW = project.Source.Width > 0 ? project.Source.Width : 1920;
+            int srcH = project.Source.Height > 0 ? project.Source.Height : 1080;
+
+            int cropX = 0, cropY = 0, cropW = srcW, cropH = srcH;
+            if (project.Crop.Enabled)
+            {
+                cropX = Math.Max(0, Math.Min(srcW - 4, (int)Math.Round(project.Crop.XNorm * srcW)));
+                cropY = Math.Max(0, Math.Min(srcH - 4, (int)Math.Round(project.Crop.YNorm * srcH)));
+                cropW = MakeEven((int)Math.Round(project.Crop.WidthNorm * srcW));
+                cropH = MakeEven((int)Math.Round(project.Crop.HeightNorm * srcH));
+                if (cropX + cropW > srcW) cropW = MakeEven(srcW - cropX);
+                if (cropY + cropH > srcH) cropH = MakeEven(srcH - cropY);
+            }
+
+            int rotatedW = (project.Crop.RotationDeg == 90 || project.Crop.RotationDeg == 270) ? cropH : cropW;
+            int rotatedH = (project.Crop.RotationDeg == 90 || project.Crop.RotationDeg == 270) ? cropW : cropH;
+
+            int outW = MakeEven(rotatedW);
+            int outH = MakeEven(rotatedH);
+            if (export.ScaleHeight > 0 && export.ScaleHeight != rotatedH)
+            {
+                outH = MakeEven(export.ScaleHeight);
+                outW = MakeEven((int)Math.Round(rotatedW * ((double)outH / rotatedH)));
+            }
+            if (isGif && outW > 720)
+            {
+                outH = MakeEven((int)Math.Round(outH * (720.0 / outW)));
+                outW = 720;
+            }
+
+            var args = new StringBuilder();
+            args.Append("-y -hide_banner -progress pipe:1 -nostats ");
+            args.AppendFormat("-i \"{0}\" ", project.Source.FilePath);
+
+            // Add extra inputs for Images and rendered Text PNGs
+            var imageInputIndices = new List<int>();
+            var textInputIndices = new List<int>();
+            var textSizes = new List<System.Windows.Size>();
+            int nextInputIdx = 1;
+
+            if (!isAudioOnly)
+            {
+                foreach (var img in project.Images)
+                {
+                    if (File.Exists(img.FilePath))
+                    {
+                        bool isAnimGif = img.FilePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+                        if (isAnimGif)
+                        {
+                            args.AppendFormat("-ignore_loop 0 -i \"{0}\" ", img.FilePath);
+                        }
+                        else
+                        {
+                            args.AppendFormat("-i \"{0}\" ", img.FilePath);
+                        }
+                        imageInputIndices.Add(nextInputIdx++);
+                    }
+                    else
+                    {
+                        imageInputIndices.Add(-1);
+                    }
+                }
+
+                for (int ti = 0; ti < project.Texts.Count; ti++)
+                {
+                    var txt = project.Texts[ti];
+                    string pngPath = Path.Combine(tempDir, string.Format("text_{0}.png", ti));
+                    var sz = TextRenderer.RenderToPng(txt, outW, outH, pngPath);
+                    textSizes.Add(sz);
+                    args.AppendFormat("-i \"{0}\" ", pngPath);
+                    textInputIndices.Add(nextInputIdx++);
+                }
+            }
+
+            var fc = new StringBuilder();
+            string lastV = null;
+
+            // --- VIDEO FILTERGRAPH ---
+            if (!isAudioOnly)
+            {
+                // 1) Timeline slices (trim + speed)
+                if (slices.Count == 1 && slices[0].SourceStart <= 0.01 &&
+                    slices[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
+                    Math.Abs(slices[0].Speed - 1.0) < 0.001)
+                {
+                    fc.Append("[0:v]setpts=PTS-STARTPTS[vcat];");
+                }
+                else
+                {
+                    var vConcatIns = new StringBuilder();
+                    for (int k = 0; k < slices.Count; k++)
+                    {
+                        var sl = slices[k];
+                        string ptsFactor = TimeFormat.Invariant(1.0 / sl.Speed);
+                        fc.AppendFormat("[0:v]trim=start={0}:end={1},setpts=(PTS-STARTPTS)*{2}[vs{3}];",
+                            TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, k);
+                        vConcatIns.AppendFormat("[vs{0}]", k);
+                    }
+                    fc.AppendFormat("{0}concat=n={1}:v=1:a=0[vcat];", vConcatIns.ToString(), slices.Count);
+                }
+
+                lastV = "vcat";
+
+                // 2) Blur boxes (on source-aligned canvas before crop so box stays locked on target)
+                for (int bi = 0; bi < project.Blurs.Count; bi++)
+                {
+                    var blur = project.Blurs[bi];
+                    var intervals = EditorProject.MapSourceRangeToOutputIntervals(blur.StartSec, blur.EndSec, slices);
+                    if (intervals.Count == 0) continue;
+
+                    int bx = Math.Max(0, Math.Min(srcW - 4, (int)Math.Round(blur.XNorm * srcW)));
+                    int by = Math.Max(0, Math.Min(srcH - 4, (int)Math.Round(blur.YNorm * srcH)));
+                    int bw = Math.Max(8, (int)Math.Round(blur.WidthNorm * srcW));
+                    int bh = Math.Max(8, (int)Math.Round(blur.HeightNorm * srcH));
+                    if (bx + bw > srcW) bw = srcW - bx;
+                    if (by + bh > srcH) bh = srcH - by;
+
+                    string enable = BuildEnableExpr(intervals);
+                    string vMain = "vbm_" + bi;
+                    string vCropSrc = "vbc_" + bi;
+                    string vBlurred = "vbb_" + bi;
+                    string vOut = "vbout_" + bi;
+                    int strength = Math.Max(2, Math.Min(50, blur.Strength));
+
+                    fc.AppendFormat("[{0}]split=2[{1}][{2}];", lastV, vMain, vCropSrc);
+                    fc.AppendFormat("[{0}]crop={1}:{2}:{3}:{4},boxblur={5}:1[{6}];", vCropSrc, bw, bh, bx, by, strength, vBlurred);
+                    fc.AppendFormat("[{0}][{1}]overlay={2}:{3}:enable='{4}'[{5}];", vMain, vBlurred, bx, by, enable, vOut);
+                    lastV = vOut;
+                }
+
+                // 3) Crop, Rotation, Flip, Scale, FPS, Color, Fade
+                var baseTransforms = new List<string>();
+                if (project.Crop.Enabled)
+                {
+                    baseTransforms.Add(string.Format("crop={0}:{1}:{2}:{3}", cropW, cropH, cropX, cropY));
+                }
+                if (project.Crop.RotationDeg == 90) baseTransforms.Add("transpose=1");
+                else if (project.Crop.RotationDeg == 180) baseTransforms.Add("hflip,vflip");
+                else if (project.Crop.RotationDeg == 270) baseTransforms.Add("transpose=2");
+                if (project.Crop.FlipH) baseTransforms.Add("hflip");
+                if (project.Crop.FlipV) baseTransforms.Add("vflip");
+
+                if (outW != rotatedW || outH != rotatedH)
+                {
+                    baseTransforms.Add(string.Format("scale={0}:{1}:flags=lanczos", outW, outH));
+                }
+                if (export.TargetFps > 0)
+                {
+                    baseTransforms.Add(string.Format("fps={0}", export.TargetFps));
+                }
+                else if (isGif)
+                {
+                    baseTransforms.Add("fps=15");
+                }
+
+                if (Math.Abs(project.Color.Brightness) > 0.001 ||
+                    Math.Abs(project.Color.Contrast - 1.0) > 0.001 ||
+                    Math.Abs(project.Color.Saturation - 1.0) > 0.001)
+                {
+                    baseTransforms.Add(string.Format("eq=brightness={0}:contrast={1}:saturation={2}",
+                        TimeFormat.Invariant(project.Color.Brightness),
+                        TimeFormat.Invariant(project.Color.Contrast),
+                        TimeFormat.Invariant(project.Color.Saturation)));
+                }
+
+                if (project.Color.FadeInSec > 0.01)
+                {
+                    baseTransforms.Add(string.Format("fade=t=in:st=0:d={0}", TimeFormat.Invariant(project.Color.FadeInSec)));
+                }
+                if (project.Color.FadeOutSec > 0.01 && totalOutDur > project.Color.FadeOutSec)
+                {
+                    double st = Math.Max(0, totalOutDur - project.Color.FadeOutSec);
+                    baseTransforms.Add(string.Format("fade=t=out:st={0}:d={1}", TimeFormat.Invariant(st), TimeFormat.Invariant(project.Color.FadeOutSec)));
+                }
+
+                if (baseTransforms.Count > 0)
+                {
+                    fc.AppendFormat("[{0}]{1}[vtrans];", lastV, string.Join(",", baseTransforms));
+                    lastV = "vtrans";
+                }
+
+                // 4) Image Overlays
+                for (int ii = 0; ii < project.Images.Count; ii++)
+                {
+                    int inIdx = imageInputIndices[ii];
+                    if (inIdx < 0) continue;
+                    var img = project.Images[ii];
+                    var intervals = EditorProject.MapSourceRangeToOutputIntervals(img.StartSec, img.EndSec, slices);
+                    if (intervals.Count == 0) continue;
+
+                    double nx = project.Crop.Enabled ? (img.XNorm - project.Crop.XNorm) / Math.Max(0.05, project.Crop.WidthNorm) : img.XNorm;
+                    double ny = project.Crop.Enabled ? (img.YNorm - project.Crop.YNorm) / Math.Max(0.05, project.Crop.HeightNorm) : img.YNorm;
+                    double nw = project.Crop.Enabled ? img.WidthNorm / Math.Max(0.05, project.Crop.WidthNorm) : img.WidthNorm;
+                    double nh = project.Crop.Enabled ? img.HeightNorm / Math.Max(0.05, project.Crop.HeightNorm) : img.HeightNorm;
+
+                    int iw = Math.Max(8, (int)Math.Round(nw * outW));
+                    int ih = Math.Max(8, (int)Math.Round(nh * outH));
+                    int ix = (int)Math.Round(nx * outW);
+                    int iy = (int)Math.Round(ny * outH);
+
+                    string imgPad = "img_" + ii;
+                    string vOut = "vimg_" + ii;
+                    string enable = BuildEnableExpr(intervals);
+
+                    string alphaFilter = img.Opacity < 0.99
+                        ? string.Format(",colorchannelmixer=aa={0}", TimeFormat.Invariant(img.Opacity))
+                        : "";
+                    fc.AppendFormat("[{0}:v]format=rgba,scale={1}:{2}{3}[{4}];", inIdx, iw, ih, alphaFilter, imgPad);
+
+                    bool isAnimGif = img.FilePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+                    string repeatOpts = isAnimGif ? "shortest=1:" : "repeatlast=1:";
+                    fc.AppendFormat("[{0}][{1}]overlay={2}:{3}:{4}enable='{5}'[{6}];", lastV, imgPad, ix, iy, repeatOpts, enable, vOut);
+                    lastV = vOut;
+                }
+
+                // 5) Text Overlays (pre-rendered crisp Arabic/Emoji PNGs)
+                for (int ti = 0; ti < project.Texts.Count; ti++)
+                {
+                    int inIdx = textInputIndices[ti];
+                    var txt = project.Texts[ti];
+                    var intervals = EditorProject.MapSourceRangeToOutputIntervals(txt.StartSec, txt.EndSec, slices);
+                    if (intervals.Count == 0) continue;
+
+                    double nx = project.Crop.Enabled ? (txt.XNorm - project.Crop.XNorm) / Math.Max(0.05, project.Crop.WidthNorm) : txt.XNorm;
+                    double ny = project.Crop.Enabled ? (txt.YNorm - project.Crop.YNorm) / Math.Max(0.05, project.Crop.HeightNorm) : txt.YNorm;
+
+                    int tx = (int)Math.Round(nx * outW);
+                    int ty = (int)Math.Round(ny * outH);
+                    string enable = BuildEnableExpr(intervals);
+                    string vOut = "vtxt_" + ti;
+
+                    fc.AppendFormat("[{0}][{1}:v]overlay={2}:{3}:repeatlast=1:enable='{4}'[{5}];", lastV, inIdx, tx, ty, enable, vOut);
+                    lastV = vOut;
+                }
+
+                if (isGif)
+                {
+                    fc.AppendFormat("[{0}]split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse[vfinal]", lastV);
+                }
+                else
+                {
+                    fc.AppendFormat("[{0}]format=yuv420p[vfinal]", lastV);
+                }
+            }
+
+            // --- AUDIO FILTERGRAPH ---
+            var tracks = isGif ? new List<AudioTrackInfo>() : project.Source.AudioTracks.Where(t => t.Included).ToList();
+            var audioPads = new List<string>();
+
+            if (tracks.Count > 0)
+            {
+                if (!isAudioOnly) fc.Append(";");
+
+                for (int t = 0; t < tracks.Count; t++)
+                {
+                    var tr = tracks[t];
+                    if (slices.Count == 1 && slices[0].SourceStart <= 0.01 &&
+                        slices[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
+                        Math.Abs(slices[0].Speed - 1.0) < 0.001)
+                    {
+                        fc.AppendFormat("[0:a:{0}]asetpts=PTS-STARTPTS[acat_{1}];", tr.AudioOrderIndex, t);
+                    }
+                    else
+                    {
+                        var aConcatIns = new StringBuilder();
+                        for (int k = 0; k < slices.Count; k++)
+                        {
+                            var sl = slices[k];
+                            string atempo = BuildAtempoChain(sl.Speed);
+                            fc.AppendFormat("[0:a:{0}]atrim=start={1}:end={2},asetpts=PTS-STARTPTS{3}[as_{4}_{5}];",
+                                tr.AudioOrderIndex,
+                                TimeFormat.Invariant(sl.SourceStart),
+                                TimeFormat.Invariant(sl.SourceEnd),
+                                atempo,
+                                t, k);
+                            aConcatIns.AppendFormat("[as_{0}_{1}]", t, k);
+                        }
+                        fc.AppendFormat("{0}concat=n={1}:v=0:a=1[acat_{2}];", aConcatIns.ToString(), slices.Count, t);
+                    }
+
+                    string lastA = "acat_" + t;
+                    var aEffects = new List<string>();
+
+                    if (Math.Abs(tr.Volume - 1.0) > 0.01)
+                    {
+                        aEffects.Add(string.Format("volume={0}", TimeFormat.Invariant(tr.Volume)));
+                    }
+
+                    foreach (var mute in project.AudioMutes)
+                    {
+                        if (mute.TargetTrackIndex == -1 || mute.TargetTrackIndex == tr.AudioOrderIndex)
+                        {
+                            var muteIntervals = EditorProject.MapSourceRangeToOutputIntervals(mute.StartSec, mute.EndSec, slices);
+                            if (muteIntervals.Count > 0)
+                            {
+                                aEffects.Add(string.Format("volume=enable='{0}':volume=0", BuildEnableExpr(muteIntervals)));
+                            }
+                        }
+                    }
+
+                    if (project.Color.FadeInSec > 0.01)
+                    {
+                        aEffects.Add(string.Format("afade=t=in:st=0:d={0}", TimeFormat.Invariant(project.Color.FadeInSec)));
+                    }
+                    if (project.Color.FadeOutSec > 0.01 && totalOutDur > project.Color.FadeOutSec)
+                    {
+                        double st = Math.Max(0, totalOutDur - project.Color.FadeOutSec);
+                        aEffects.Add(string.Format("afade=t=out:st={0}:d={1}", TimeFormat.Invariant(st), TimeFormat.Invariant(project.Color.FadeOutSec)));
+                    }
+
+                    string aOutPad = "aout_" + t;
+                    if (aEffects.Count > 0)
+                    {
+                        fc.AppendFormat("[{0}]{1}[{2}];", lastA, string.Join(",", aEffects), aOutPad);
+                    }
+                    else
+                    {
+                        fc.AppendFormat("[{0}]acopy[{1}];", lastA, aOutPad);
+                    }
+                    audioPads.Add(aOutPad);
+                }
+
+                if (export.AudioExportMode == AudioExportMode.MixdownSingleTrack && audioPads.Count > 1)
+                {
+                    var mixIns = new StringBuilder();
+                    foreach (var p in audioPads) mixIns.AppendFormat("[{0}]", p);
+                    fc.AppendFormat("{0}amix=inputs={1}:duration=longest:normalize=0[amixout]", mixIns.ToString(), audioPads.Count);
+                    audioPads.Clear();
+                    audioPads.Add("amixout");
+                }
+                else
+                {
+                    // Trim trailing semicolon cleanly
+                    if (fc.Length > 0 && fc[fc.Length - 1] == ';') fc.Length--;
+                }
+            }
+
+            string filterGraph = fc.ToString();
+            if (filterGraph.Length < 24000)
+            {
+                args.AppendFormat("-filter_complex \"{0}\" ", filterGraph.Replace("\"", "\\\""));
+            }
+            else
+            {
+                string filterScriptPath = Path.Combine(tempDir, "filtergraph.txt");
+                File.WriteAllText(filterScriptPath, filterGraph, new UTF8Encoding(false));
+                args.AppendFormat("-/filter_complex \"{0}\" ", filterScriptPath);
+            }
+
+            // Stream mappings
+            if (!isAudioOnly) args.Append("-map \"[vfinal]\" ");
+            foreach (var ap in audioPads) args.AppendFormat("-map \"[{0}]\" ", ap);
+
+            // Video Codec & Quality/Bitrate
+            if (!isAudioOnly && !isGif)
+            {
+                string enc = export.Encoder;
+                if (string.IsNullOrEmpty(enc) || enc == "auto") enc = "libx264";
+                if (export.Format == "webm") enc = "libvpx-vp9";
+
+                args.AppendFormat("-c:v {0} ", enc);
+
+                if (export.VideoQualityMode == VideoQualityMode.CRF)
+                {
+                    if (enc == "libx264" || enc == "libx265")
+                        args.AppendFormat("-crf {0} -preset medium ", export.VideoCrf);
+                    else if (enc == "libvpx-vp9")
+                        args.AppendFormat("-crf {0} -b:v 0 ", export.VideoCrf);
+                    else if (enc.Contains("nvenc"))
+                        args.AppendFormat("-cq {0} -preset p4 ", export.VideoCrf);
+                    else if (enc.Contains("amf"))
+                        args.AppendFormat("-rc cqp -qp_i {0} -qp_p {0} ", export.VideoCrf);
+                    else if (enc.Contains("qsv"))
+                        args.AppendFormat("-global_quality {0} ", export.VideoCrf);
+                }
+                else
+                {
+                    int vKbps = ComputeTargetVideoBitrateKbps(project, export);
+                    args.AppendFormat("-b:v {0}k -maxrate {1}k -bufsize {2}k ", vKbps, (int)(vKbps * 1.4), vKbps * 2);
+                    if (enc == "libx264" || enc == "libx265") args.Append("-preset medium ");
+                    else if (enc.Contains("nvenc")) args.Append("-preset p4 ");
+                }
+            }
+
+            // Audio Codec & Bitrate
+            if (audioPads.Count > 0)
+            {
+                string aCodec = "aac";
+                if (export.Format == "webm") aCodec = "libopus";
+                else if (export.Format == "mp3") aCodec = "libmp3lame";
+                else if (export.AudioCodecMode == AudioCodecMode.Opus) aCodec = "libopus";
+                else if (export.AudioCodecMode == AudioCodecMode.MP3) aCodec = "libmp3lame";
+                else if (export.AudioCodecMode == AudioCodecMode.FLAC && export.Format == "mkv") aCodec = "flac";
+
+                args.AppendFormat("-c:a {0} ", aCodec);
+                if (aCodec != "flac")
+                {
+                    args.AppendFormat("-b:a {0}k ", Math.Max(32, export.AudioBitrateKbps));
+                }
+
+                if (isMp4OrMov) args.Append("-movflags use_metadata_tags+faststart ");
+
+                if (export.AudioExportMode == AudioExportMode.KeepSeparateTracks)
+                {
+                    AppendAudioTrackMetadata(args, tracks);
+                }
+                else
+                {
+                    args.Append("-metadata:s:a:0 title=\"Mixed Audio\" -metadata:s:a:0 handler_name=\"Mixed Audio\" ");
+                }
+            }
+
+            args.AppendFormat("\"{0}\"", export.OutputPath);
+
+            await ExecuteFfmpegWithProgressAsync(ffmpeg, args.ToString(), totalOutDur, "Rendering & exporting...", progress, ct);
+        }
+
+        private static void AppendAudioTrackMetadata(StringBuilder args, List<AudioTrackInfo> tracks)
+        {
+            for (int i = 0; i < tracks.Count; i++)
+            {
+                var tr = tracks[i];
+                if (!string.IsNullOrWhiteSpace(tr.Title))
+                {
+                    string esc = EscapeMeta(tr.Title.Trim());
+                    args.AppendFormat("-metadata:s:a:{0} title=\"{1}\" -metadata:s:a:{0} handler_name=\"{1}\" ", i, esc);
+                }
+                if (!string.IsNullOrWhiteSpace(tr.Language))
+                {
+                    args.AppendFormat("-metadata:s:a:{0} language=\"{1}\" ", i, EscapeMeta(tr.Language.Trim()));
+                }
+            }
+        }
+
+        private async Task ExecuteFfmpegSimpleAsync(string ffmpeg, string arguments, CancellationToken ct)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpeg,
+                Arguments = arguments,
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            using (var proc = Process.Start(psi))
+            using (ct.Register(() => { try { if (!proc.HasExited) proc.Kill(); } catch { } }))
+            {
+                string err = await proc.StandardError.ReadToEndAsync();
+                proc.WaitForExit();
+                ct.ThrowIfCancellationRequested();
+                if (proc.ExitCode != 0)
+                    throw new InvalidOperationException("FFmpeg error: " + err);
+            }
+        }
+
+        private async Task ExecuteFfmpegWithProgressAsync(
+            string ffmpeg,
+            string arguments,
+            double totalOutDur,
+            string label,
+            IProgress<ExportProgress> progress,
+            CancellationToken ct)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpeg,
+                Arguments = arguments,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+
+            var errLog = new StringBuilder();
+            using (var proc = Process.Start(psi))
+            using (ct.Register(() => { try { if (!proc.HasExited) proc.Kill(); } catch { } }))
+            {
+                var errTask = Task.Run(async () =>
+                {
+                    string l;
+                    while ((l = await proc.StandardError.ReadLineAsync()) != null)
+                    {
+                        errLog.AppendLine(l);
+                    }
+                });
+
+                double curTime = 0;
+                string speedStr = "";
+                string line;
+                while ((line = await proc.StandardOutput.ReadLineAsync()) != null)
+                {
+                    if (line.StartsWith("out_time_us="))
+                    {
+                        long us;
+                        if (long.TryParse(line.Substring("out_time_us=".Length), out us) && us >= 0)
+                        {
+                            curTime = us / 1000000.0;
+                        }
+                    }
+                    else if (line.StartsWith("speed="))
+                    {
+                        speedStr = line.Substring("speed=".Length).Trim();
+                    }
+                    else if (line.StartsWith("progress="))
+                    {
+                        string state = line.Substring("progress=".Length).Trim();
+                        double pct = totalOutDur > 0 ? Math.Min(99.5, (curTime / totalOutDur) * 100.0) : 0;
+                        if (state == "end") pct = 100.0;
+                        if (progress != null)
+                        {
+                            progress.Report(new ExportProgress
+                            {
+                                Percent = pct,
+                                CurrentSeconds = curTime,
+                                TotalSeconds = totalOutDur,
+                                Speed = speedStr,
+                                StatusText = state == "end"
+                                    ? "Export completed!"
+                                    : string.Format("{0} ({1:0}% | {2})", label, pct, string.IsNullOrEmpty(speedStr) ? "..." : speedStr)
+                            });
+                        }
+                    }
+                }
+
+                await errTask;
+                proc.WaitForExit();
+                ct.ThrowIfCancellationRequested();
+
+                if (proc.ExitCode != 0)
+                {
+                    string fullErr = errLog.ToString();
+                    string tail = fullErr.Length > 800 ? fullErr.Substring(fullErr.Length - 800) : fullErr;
+                    throw new InvalidOperationException("FFmpeg export failed:\n" + tail);
+                }
+            }
+        }
+    }
+}

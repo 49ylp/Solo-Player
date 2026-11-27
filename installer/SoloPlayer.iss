@@ -34,6 +34,8 @@ Name: "fileassoc"; Description: "Associate with common media formats (MP4, MKV, 
 
 [Files]
 Source: "F:\Binji Player\mpv.exe"; DestDir: "{app}"; DestName: "SoloPlayer.exe"; Flags: ignoreversion
+Source: "F:\Binji Player\SoloEditor.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "F:\Binji Player\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\d3dcompiler_43.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "F:\Binji Player\README.md"; DestDir: "{app}"; Flags: ignoreversion

@@ -27,6 +27,12 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 - **Compact Volume Slider**: Unobtrusive horizontal volume control positioned in the bottom-right corner.
 
 ### Built-In Tools
+- **Video & Multi-Track Editor (`Alt + E`)**: Integrated standalone editor window launched directly from any video:
+  - Trim start/end and cut out multiple middle segments with live skip preview.
+  - Global speed control and partial speed zones (`0.25x`–`4.0x`).
+  - Arabic/English/Emoji text overlays, resizable image overlays (`PNG`/`JPG`/`WebP`), blur/censor boxes, crop presets (`16:9`, `9:16`, `1:1`, `4:3`), rotation, and color/fade adjustments.
+  - Export to `MP4`, `MKV`, `MOV`, `WebM`, `GIF`, `MP3`, or `M4A` with full **Video Bitrate / CRF / Target Size (MB)** and **Audio Bitrate / Codec** controls.
+  - Preserves all selected **audio tracks and their exact track names** on export (with optional mixdown mode).
 - **Picture-in-Picture (PiP)**: Instant pinned borderless mini-player (`P` or `Alt+P`).
 - **Sleep Timer**: Predefined auto-exit countdown timer (`Alt+T`).
 - **Loop Cycle**: Single key (`l`) to cycle through Off → Loop Playlist → Loop File.
@@ -64,6 +70,7 @@ Solo Player is a modern, lightweight, and portable media player for Windows buil
 | `Wheel Up` / `Down` | Volume up / down 2% |
 | `m` / `Alt + A` | Audio Mixer |
 | `P` / `Alt + P` | Picture-in-Picture |
+| `Alt + E` | Open current clip in Video Editor |
 | `Alt + T` | Sleep Timer |
 | `l` | Cycle loop mode |
 | `r` | Rotate video 90° clockwise |

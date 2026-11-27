@@ -11,6 +11,7 @@ local CUSTOM_LABELS = {
 	['button:audio_mixer'] = 'Audio Mixer',
 	['button:pip_toggle'] = 'Picture-in-Picture',
 	['button:rotator'] = 'Video Rotation',
+	['button:editor_launch'] = 'Video Editor',
 	['button:sleep_timer'] = 'Sleep Timer',
 	speed = 'Playback Speed Slider',
 	volume = 'Volume Bar',
