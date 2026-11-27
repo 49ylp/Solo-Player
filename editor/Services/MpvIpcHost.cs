@@ -167,6 +167,14 @@ namespace SoloEditor.Services
         public void Play() { SendCommand("set_property", "pause", false); }
         public void Pause() { SendCommand("set_property", "pause", true); }
         public void TogglePause() { SendCommand("cycle", "pause"); }
+        public void StopAndUnload() { SendCommand("stop"); }
+
+        public void LoadFile(string path, double startSec = 0)
+        {
+            SendCommand("set_property", "start", TimeFormat.Invariant(Math.Max(0, startSec)));
+            SendCommand("loadfile", path, "replace");
+            SendCommand("set_property", "pause", true);
+        }
 
         public void SeekAbsolute(double seconds)
         {

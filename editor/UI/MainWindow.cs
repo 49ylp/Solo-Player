@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -81,6 +82,9 @@ namespace SoloEditor.UI
         private ListBox _lstMutes;
 
         private TabControl _tabs;
+        private Button _btnSave;
+        private Button _btnExport;
+        private bool _isSaving;
         private double _lastMpvTime;
         private bool _isSeekingCutSkip;
 
@@ -128,12 +132,12 @@ namespace SoloEditor.UI
             PreviewKeyDown += OnMainKeyDown;
         }
 
-        private Button MakeTopToolBtn(string label, string tooltip, bool accent = false, bool danger = false)
+        private Button MakeTopToolBtn(string label, string tooltip, bool accent = false, bool danger = false, string iconData = null)
         {
-            var b = DarkTheme.MakeButton(label, accent, danger);
+            var b = DarkTheme.MakeButton(label, accent, danger, iconData);
             b.ToolTip = tooltip;
-            b.Margin = new Thickness(0, 0, 4, 0);
-            b.Padding = new Thickness(8, 3, 8, 3);
+            b.Margin = new Thickness(0, 0, 5, 0);
+            b.Padding = new Thickness(9, 4, 9, 4);
             b.FontSize = 11;
             WindowChrome.SetIsHitTestVisibleInChrome(b, true);
             return b;
@@ -191,15 +195,24 @@ namespace SoloEditor.UI
             DockPanel.SetDock(brandStack, Dock.Left);
             topDock.Children.Add(brandStack);
 
-            // Right: Export + Solo Player Window Controls (Min, Max, Close)
+            // Right: Save (Same Clip) + Export + Reset + Shortcuts + Solo Player Window Controls
             var rightWinStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var btnReset = MakeTopToolBtn("Reset", "Reset all edits");
+            var btnKeys = MakeTopToolBtn("?", "After Effects Shortcuts");
+            btnKeys.Padding = new Thickness(8, 4, 8, 4);
+            btnKeys.Click += (s, e) => ShowShortcutsHelp();
+
+            var btnReset = MakeTopToolBtn("Reset", "Reset all edits", false, false, DarkTheme.IconReset);
             btnReset.Click += (s, e) => ResetAllEdits();
 
-            var btnExport = MakeTopToolBtn("Export Video", "Configure bitrate, format & export", true);
-            btnExport.Margin = new Thickness(0, 0, 10, 0);
-            btnExport.Padding = new Thickness(12, 4, 12, 4);
-            btnExport.Click += (s, e) => OpenExportDialog();
+            _btnSave = MakeTopToolBtn("Save", "Save edits directly onto original clip (Ctrl+S)", false, false, DarkTheme.IconSave);
+            _btnSave.Background = DarkTheme.BrushFrom("#173429");
+            _btnSave.BorderBrush = DarkTheme.Success;
+            _btnSave.Click += async (s, e) => await SaveDirectInPlaceAsync();
+
+            _btnExport = MakeTopToolBtn("Export...", "Choose format, video/audio bitrate & save new file (Ctrl+M)", true, false, DarkTheme.IconExport);
+            _btnExport.Margin = new Thickness(0, 0, 10, 0);
+            _btnExport.Padding = new Thickness(12, 4, 12, 4);
+            _btnExport.Click += (s, e) => OpenExportDialog();
 
             var btnMin = DarkTheme.MakeWindowChromeButton("─");
             btnMin.Click += (s, e) => WindowState = WindowState.Minimized;
@@ -211,33 +224,35 @@ namespace SoloEditor.UI
             var btnClose = DarkTheme.MakeWindowChromeButton("✕", true);
             btnClose.Click += (s, e) => Close();
 
+            rightWinStack.Children.Add(btnKeys);
             rightWinStack.Children.Add(btnReset);
-            rightWinStack.Children.Add(btnExport);
+            rightWinStack.Children.Add(_btnSave);
+            rightWinStack.Children.Add(_btnExport);
             rightWinStack.Children.Add(btnMin);
             rightWinStack.Children.Add(_btnMaxRestore);
             rightWinStack.Children.Add(btnClose);
             DockPanel.SetDock(rightWinStack, Dock.Right);
             topDock.Children.Add(rightWinStack);
 
-            // Center: AE Quick Tools Bar
+            // Center: AE Quick Tools Bar with Crisp Vector Icons
             var toolStrip = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-            var tTrimS = MakeTopToolBtn("[ Trim In", "Set clip start to playhead");
+            var tTrimS = MakeTopToolBtn("In [", "Set clip start to playhead (Shortcut: B)");
             tTrimS.Click += (s, e) => SetTrimStart(_lastMpvTime);
-            var tCutS = MakeTopToolBtn("✂ Cut Start", "Mark start of middle section to delete");
+            var tCutS = MakeTopToolBtn("Cut In", "Mark start of middle section to delete (Ctrl+Shift+D)", false, false, DarkTheme.IconCut);
             tCutS.Click += (s, e) => MarkCutIn(_lastMpvTime);
-            var tCutE = MakeTopToolBtn("Cut End", "Delete marked middle section", false, true);
+            var tCutE = MakeTopToolBtn("Cut Out", "Delete marked middle section (Ctrl+Shift+D)", false, true, DarkTheme.IconCut);
             tCutE.Click += (s, e) => MarkCutOutAndAdd(_lastMpvTime);
-            var tTrimE = MakeTopToolBtn("Trim Out ]", "Set clip end to playhead");
+            var tTrimE = MakeTopToolBtn("] Out", "Set clip end to playhead (Shortcut: N)");
             tTrimE.Margin = new Thickness(0, 0, 10, 0);
             tTrimE.Click += (s, e) => SetTrimEnd(_lastMpvTime);
 
-            var tText = MakeTopToolBtn("T Text", "Add Text overlay");
+            var tText = MakeTopToolBtn("Text", "Add Text overlay (Ctrl+T)", false, false, DarkTheme.IconText);
             tText.Click += (s, e) => { _tabs.SelectedIndex = 1; AddNewTextOverlay(); };
-            var tImg = MakeTopToolBtn("+ Image", "Add Image overlay");
+            var tImg = MakeTopToolBtn("Image", "Add Image overlay (Ctrl+I)", false, false, DarkTheme.IconImage);
             tImg.Click += (s, e) => { _tabs.SelectedIndex = 2; AddNewImageOverlay(); };
-            var tBlur = MakeTopToolBtn("Blur", "Add Blur box");
+            var tBlur = MakeTopToolBtn("Blur", "Add Blur box", false, false, DarkTheme.IconBlur);
             tBlur.Click += (s, e) => { _tabs.SelectedIndex = 3; AddNewBlurBox(); };
-            var tCrop = MakeTopToolBtn("Crop", "Toggle visual crop frame");
+            var tCrop = MakeTopToolBtn("Crop", "Toggle visual crop frame", false, false, DarkTheme.IconCrop);
             tCrop.Click += (s, e) => { _tabs.SelectedIndex = 3; _chkCropEnable.IsChecked = !(_chkCropEnable.IsChecked == true); };
 
             toolStrip.Children.Add(tTrimS);
@@ -478,26 +493,31 @@ namespace SoloEditor.UI
             DockPanel.SetDock(volStack, Dock.Right);
             dock.Children.Add(volStack);
 
-            // Center: Playback Buttons
+            // Center: Playback Buttons (Solo Player Icon Style)
             var trans = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var bBack = DarkTheme.MakeButton("-5s");
+            var bBack = DarkTheme.MakeButton("", false, false, DarkTheme.IconRewind);
+            bBack.ToolTip = "Seek -5s (Left / Shift+PageUp)";
             bBack.Margin = new Thickness(0, 0, 4, 0);
             bBack.Click += (s, e) => { if (_mpv != null) _mpv.SeekRelative(-5); };
 
-            var bFBack = DarkTheme.MakeButton("<|");
+            var bFBack = DarkTheme.MakeButton("", false, false, DarkTheme.IconStepBack);
+            bFBack.ToolTip = "Previous Frame (PageUp / Ctrl+Left)";
             bFBack.Margin = new Thickness(0, 0, 4, 0);
             bFBack.Click += (s, e) => { if (_mpv != null) _mpv.FrameBackStep(); };
 
-            _btnPlayPause = DarkTheme.MakeButton("Play", true);
-            _btnPlayPause.Width = 58;
+            _btnPlayPause = DarkTheme.MakeButton("", true, false, DarkTheme.IconPlay);
+            _btnPlayPause.ToolTip = "Play / Pause (Space)";
+            _btnPlayPause.Width = 42;
             _btnPlayPause.Margin = new Thickness(0, 0, 4, 0);
             _btnPlayPause.Click += (s, e) => { if (_mpv != null) _mpv.TogglePause(); };
 
-            var bFFwd = DarkTheme.MakeButton("|>");
+            var bFFwd = DarkTheme.MakeButton("", false, false, DarkTheme.IconStepFwd);
+            bFFwd.ToolTip = "Next Frame (PageDown / Ctrl+Right)";
             bFFwd.Margin = new Thickness(0, 0, 4, 0);
             bFFwd.Click += (s, e) => { if (_mpv != null) _mpv.FrameStep(); };
 
-            var bFwd = DarkTheme.MakeButton("+5s");
+            var bFwd = DarkTheme.MakeButton("", false, false, DarkTheme.IconForward);
+            bFwd.ToolTip = "Seek +5s (Right / Shift+PageDown)";
             bFwd.Click += (s, e) => { if (_mpv != null) _mpv.SeekRelative(5); };
 
             trans.Children.Add(bBack);
@@ -980,7 +1000,7 @@ namespace SoloEditor.UI
                 _mpv.TimeChanged += t => Dispatcher.BeginInvoke(new Action(() => OnMpvTimeChanged(t)));
                 _mpv.PauseChanged += p => Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    _btnPlayPause.Content = p ? "Play" : "Pause";
+                    _btnPlayPause.Content = DarkTheme.MakeIconPath(p ? DarkTheme.IconPlay : DarkTheme.IconPause, DarkTheme.TextPrimary, 12);
                 }));
 
                 await _mpv.StartAsync(_videoPanel.Handle, _inputFilePath, _initialStartSec);
@@ -1416,38 +1436,265 @@ namespace SoloEditor.UI
 
         private void OpenExportDialog()
         {
-            if (_project == null) return;
+            if (_project == null || _isSaving) return;
             if (_mpv != null) _mpv.Pause();
             var win = new ExportWindow(_project, _availableEncoders) { Owner = this };
             win.ShowDialog();
         }
 
+        private async Task SaveDirectInPlaceAsync()
+        {
+            if (_project == null || _isSaving) return;
+
+            var confirm = MessageBox.Show(
+                this,
+                "Save changes directly onto the original video file?\n(Original audio tracks and names will be preserved. A safe temporary export runs first before replacing.)",
+                "Save to Original Clip",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+
+            _isSaving = true;
+            _btnSave.IsEnabled = false;
+            _btnExport.IsEnabled = false;
+            if (_mpv != null) _mpv.Pause();
+
+            string ext = Path.GetExtension(_inputFilePath).TrimStart('.').ToLowerInvariant();
+            if (string.IsNullOrEmpty(ext)) ext = "mp4";
+            string dir = Path.GetDirectoryName(_inputFilePath) ?? Path.GetTempPath();
+            string tmpOut = Path.Combine(dir, Path.GetFileNameWithoutExtension(_inputFilePath) + ".__solo_saving." + ext);
+
+            var settings = new ExportSettings
+            {
+                OutputPath = tmpOut,
+                Format = ext,
+                Mode = ExportMode.Auto,
+                VideoQualityMode = VideoQualityMode.Bitrate,
+                VideoBitrateKbps = _project.Source.VideoBitrateKbps > 0 ? _project.Source.VideoBitrateKbps : 6000,
+                AudioBitrateKbps = (_project.Source.AudioTracks.Count > 0 && _project.Source.AudioTracks[0].BitrateKbps > 0)
+                    ? _project.Source.AudioTracks[0].BitrateKbps : 192,
+                AudioExportMode = AudioExportMode.KeepSeparateTracks,
+                Encoder = _availableEncoders.Count > 0 ? _availableEncoders[0] : "libx264"
+            };
+
+            try
+            {
+                var exporter = new FfmpegExporter();
+                var prog = new Progress<ExportProgress>(p =>
+                {
+                    _lblCutStatus.Text = string.Format("Saving onto clip... {0:0}%", p.Percent);
+                    _lblCutStatus.Foreground = DarkTheme.AccentLight;
+                });
+
+                await exporter.ExportAsync(_project, settings, prog, CancellationToken.None);
+
+                if (!File.Exists(tmpOut) || new FileInfo(tmpOut).Length < 1024)
+                    throw new InvalidOperationException("Temporary saved file was empty or missing.");
+
+                // Release mpv handle from source file before swapping
+                if (_mpv != null) _mpv.StopAndUnload();
+                await Task.Delay(350);
+
+                Exception swapErr = null;
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    bool retrySwap = false;
+                    try
+                    {
+                        if (File.Exists(_inputFilePath)) File.Delete(_inputFilePath);
+                        File.Move(tmpOut, _inputFilePath);
+                        swapErr = null;
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        swapErr = ex;
+                        retrySwap = true;
+                    }
+                    if (retrySwap) await Task.Delay(250);
+                }
+                if (swapErr != null) throw swapErr;
+
+                // Reload saved clip into mpv & refresh project baseline
+                MediaInfo newInfo = await Task.Run(() => MediaProbeService.Probe(_inputFilePath));
+                _project = new EditorProject(newInfo);
+                _timeline.SetProject(_project);
+                PopulateAudioTracksUi();
+                RefreshAllLists();
+
+                _lblHeaderInfo.Text = string.Format("{0}  ({1}×{2} @ {3:0.#}fps)",
+                    Path.GetFileName(_inputFilePath), newInfo.Width, newInfo.Height, newInfo.Fps);
+                _lblSourceMetaCard.Text = string.Format("File: {0}\nResolution: {1}×{2} ({3:0.#} fps)\nVideo Bitrate: ~{4} kbps ({5})\nAudio Tracks: {6}",
+                    Path.GetFileName(_inputFilePath), newInfo.Width, newInfo.Height, newInfo.Fps,
+                    newInfo.VideoBitrateKbps, (newInfo.VideoCodec ?? "").ToUpperInvariant(), newInfo.AudioTracks.Count);
+
+                if (_mpv != null)
+                {
+                    _mpv.LoadFile(_inputFilePath, 0);
+                    _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                }
+
+                _lblCutStatus.Text = "Saved directly onto clip!";
+                _lblCutStatus.Foreground = DarkTheme.Success;
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+                _lblCutStatus.Text = "Save failed.";
+                _lblCutStatus.Foreground = DarkTheme.Danger;
+                MessageBox.Show(this, "Could not overwrite clip:\n" + ex.Message, "Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally
+            {
+                _isSaving = false;
+                _btnSave.IsEnabled = true;
+                _btnExport.IsEnabled = true;
+            }
+        }
+
+        private void DeleteSelectedLayer()
+        {
+            if (_project == null) return;
+            if (_tabs.SelectedIndex == 1 && _lstTexts.SelectedIndex >= 0 && _lstTexts.SelectedIndex < _project.Texts.Count)
+            {
+                _project.Texts.RemoveAt(_lstTexts.SelectedIndex);
+                RefreshAllLists();
+            }
+            else if (_tabs.SelectedIndex == 2 && _lstImages.SelectedIndex >= 0 && _lstImages.SelectedIndex < _project.Images.Count)
+            {
+                _project.Images.RemoveAt(_lstImages.SelectedIndex);
+                RefreshAllLists();
+            }
+            else if (_tabs.SelectedIndex == 3 && _lstBlurs.SelectedIndex >= 0 && _lstBlurs.SelectedIndex < _project.Blurs.Count)
+            {
+                _project.Blurs.RemoveAt(_lstBlurs.SelectedIndex);
+                RefreshAllLists();
+            }
+            else if (_tabs.SelectedIndex == 0 && _lstCuts.SelectedIndex >= 0 && _lstCuts.SelectedIndex < _project.Cuts.Count)
+            {
+                _project.Cuts.RemoveAt(_lstCuts.SelectedIndex);
+                RefreshAllLists();
+            }
+        }
+
+        private void ShowShortcutsHelp()
+        {
+            string msg =
+                "After Effects Style Shortcuts:\n\n" +
+                "Space / K        Play / Pause\n" +
+                "J / L            Seek Back 2s / Speed Play\n" +
+                "PageUp / Ctrl+←  Previous Frame\n" +
+                "PageDn / Ctrl+→  Next Frame\n" +
+                "Left / Right     Seek -5s / +5s\n" +
+                "Home / End       Jump to Start / End\n" +
+                "B                Set Work Area / Trim Start\n" +
+                "N                Set Work Area / Trim End\n" +
+                "Ctrl+Shift+D     Cut Middle (1st: Mark Start, 2nd: Cut End)\n" +
+                "Ctrl+T           Add Text Layer\n" +
+                "Ctrl+I           Add Image Layer\n" +
+                "Delete           Remove Selected Layer / Cut\n" +
+                "Ctrl+S           Save Directly onto Same Clip\n" +
+                "Ctrl+M / Ctrl+E  Open Export Dialog";
+            MessageBox.Show(this, msg, "Solo Editor — Shortcuts", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
         private void OnMainKeyDown(object sender, KeyEventArgs e)
         {
             if (Keyboard.FocusedElement is TextBox) return;
-            if (e.Key == Key.Space)
+
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+
+            if (ctrl && e.Key == Key.S)
+            {
+                var _ = SaveDirectInPlaceAsync();
+                e.Handled = true;
+            }
+            else if (ctrl && (e.Key == Key.M || e.Key == Key.E))
+            {
+                OpenExportDialog();
+                e.Handled = true;
+            }
+            else if (ctrl && shift && e.Key == Key.D)
+            {
+                if (_pendingCutIn < 0) MarkCutIn(_lastMpvTime);
+                else MarkCutOutAndAdd(_lastMpvTime);
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.T)
+            {
+                _tabs.SelectedIndex = 1;
+                AddNewTextOverlay();
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.I)
+            {
+                _tabs.SelectedIndex = 2;
+                AddNewImageOverlay();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.B)
+            {
+                SetTrimStart(_lastMpvTime);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.N)
+            {
+                SetTrimEnd(_lastMpvTime);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Space || e.Key == Key.K)
             {
                 if (_mpv != null) _mpv.TogglePause();
                 e.Handled = true;
             }
+            else if (e.Key == Key.J)
+            {
+                if (_mpv != null) _mpv.SeekRelative(-2);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.L)
+            {
+                if (_mpv != null)
+                {
+                    if (_mpv.IsPaused) { _mpv.SetSpeed(1.0); _mpv.Play(); }
+                    else _mpv.SetSpeed(2.0);
+                }
+                e.Handled = true;
+            }
+            else if (e.Key == Key.PageDown || (ctrl && e.Key == Key.Right) || e.Key == Key.OemPeriod)
+            {
+                if (_mpv != null) { if (shift) _mpv.SeekRelative(5); else _mpv.FrameStep(); }
+                e.Handled = true;
+            }
+            else if (e.Key == Key.PageUp || (ctrl && e.Key == Key.Left) || e.Key == Key.OemComma)
+            {
+                if (_mpv != null) { if (shift) _mpv.SeekRelative(-5); else _mpv.FrameBackStep(); }
+                e.Handled = true;
+            }
             else if (e.Key == Key.Left)
             {
-                if (_mpv != null) _mpv.SeekRelative(-5);
+                if (_mpv != null) _mpv.SeekRelative(shift ? -1 : -5);
                 e.Handled = true;
             }
             else if (e.Key == Key.Right)
             {
-                if (_mpv != null) _mpv.SeekRelative(5);
+                if (_mpv != null) _mpv.SeekRelative(shift ? 1 : 5);
                 e.Handled = true;
             }
-            else if (e.Key == Key.OemPeriod)
+            else if (e.Key == Key.Home)
             {
-                if (_mpv != null) _mpv.FrameStep();
+                if (_mpv != null) _mpv.SeekAbsolute(0);
                 e.Handled = true;
             }
-            else if (e.Key == Key.OemComma)
+            else if (e.Key == Key.End && _project != null)
             {
-                if (_mpv != null) _mpv.FrameBackStep();
+                if (_mpv != null) _mpv.SeekAbsolute(Math.Max(0, _project.Source.DurationSec - 0.1));
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Delete)
+            {
+                DeleteSelectedLayer();
                 e.Handled = true;
             }
         }
