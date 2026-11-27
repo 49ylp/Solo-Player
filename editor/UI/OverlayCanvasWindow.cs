@@ -26,6 +26,7 @@ namespace SoloEditor.UI
         public event Action<string> ItemSelected;
         public event Action OverlayModified;
         public event Action BackgroundClicked;
+        public event Action<string[], Point?> FilesDropped;
 
         // Drag state
         private object _dragTarget;
@@ -40,13 +41,43 @@ namespace SoloEditor.UI
             Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
             ShowInTaskbar = false;
             ResizeMode = ResizeMode.NoResize;
+            AllowDrop = true;
 
-            _canvas = new Canvas { ClipToBounds = true };
+            _canvas = new Canvas { ClipToBounds = true, AllowDrop = true };
             Content = _canvas;
 
             _canvas.MouseLeftButtonDown += OnCanvasMouseDown;
             _canvas.MouseMove += OnCanvasMouseMove;
             _canvas.MouseLeftButtonUp += OnCanvasMouseUp;
+
+            DragOver += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effects = DragDropEffects.Copy;
+                    e.Handled = true;
+                }
+            };
+            Drop += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0 && FilesDropped != null)
+                    {
+                        Point p = e.GetPosition(_canvas);
+                        Point? norm = null;
+                        if (_videoRect.Width > 10 && _videoRect.Height > 10)
+                        {
+                            double nx = Clamp((p.X - _videoRect.X) / _videoRect.Width, 0.0, 0.9);
+                            double ny = Clamp((p.Y - _videoRect.Y) / _videoRect.Height, 0.0, 0.9);
+                            norm = new Point(nx, ny);
+                        }
+                        FilesDropped(files, norm);
+                    }
+                    e.Handled = true;
+                }
+            };
         }
 
         public void SyncPosition(Point screenTopLeft, double width, double height)

@@ -20,7 +20,7 @@ namespace SoloEditor.UI
 {
     public class MainWindow : Window
     {
-        private readonly string _inputFilePath;
+        private string _inputFilePath;
         private readonly double _initialStartSec;
 
         private EditorProject _project;
@@ -100,6 +100,28 @@ namespace SoloEditor.UI
             MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             DarkTheme.ApplyBorderlessChrome(this, 40);
+            AllowDrop = true;
+
+            DragOver += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effects = DragDropEffects.Copy;
+                    e.Handled = true;
+                }
+            };
+            Drop += async (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0)
+                    {
+                        e.Handled = true;
+                        await HandleDroppedFilesAsync(files, null);
+                    }
+                }
+            };
 
             BuildAfterEffectsWorkspace();
 
@@ -993,6 +1015,7 @@ namespace SoloEditor.UI
                 _overlayWindow.BackgroundClicked += () => { if (_mpv != null) _mpv.TogglePause(); };
                 _overlayWindow.OverlayModified += () => { RefreshAllLists(); };
                 _overlayWindow.ItemSelected += id => OnOverlayItemSelected(id);
+                _overlayWindow.FilesDropped += async (files, normPos) => await HandleDroppedFilesAsync(files, normPos);
                 _overlayWindow.Show();
                 SyncOverlayPosition();
 
@@ -1596,6 +1619,107 @@ namespace SoloEditor.UI
                 "Ctrl+S           Save Directly onto Same Clip\n" +
                 "Ctrl+M / Ctrl+E  Open Export Dialog";
             MessageBox.Show(this, msg, "Solo Editor — Shortcuts", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        private async Task HandleDroppedFilesAsync(string[] files, Point? dropNormPos)
+        {
+            if (files == null || files.Length == 0 || _isSaving) return;
+
+            var imageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"
+            };
+            var mediaExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".mp4", ".mkv", ".avi", ".mov", ".webm", ".ts", ".flv", ".wmv", ".m4v", ".mp3", ".wav", ".flac", ".m4a"
+            };
+
+            string firstMedia = null;
+            var droppedImages = new List<string>();
+
+            foreach (var f in files)
+            {
+                if (string.IsNullOrWhiteSpace(f) || !File.Exists(f)) continue;
+                string ext = Path.GetExtension(f);
+                if (imageExts.Contains(ext)) droppedImages.Add(f);
+                else if (mediaExts.Contains(ext) && firstMedia == null) firstMedia = f;
+            }
+
+            if (droppedImages.Count > 0 && _project != null)
+            {
+                foreach (var imgPath in droppedImages)
+                {
+                    double s = _lastMpvTime;
+                    double e = Math.Min(_project.Source.DurationSec, s + 5.0);
+                    if (e <= s + 0.2) { s = 0; e = _project.Source.DurationSec; }
+
+                    double xNorm = dropNormPos.HasValue ? Math.Max(0.0, Math.Min(0.78, dropNormPos.Value.X - 0.11)) : 0.05;
+                    double yNorm = dropNormPos.HasValue ? Math.Max(0.0, Math.Min(0.78, dropNormPos.Value.Y - 0.11)) : 0.05;
+
+                    var img = new ImageOverlay
+                    {
+                        FilePath = imgPath,
+                        FileName = Path.GetFileName(imgPath),
+                        XNorm = xNorm,
+                        YNorm = yNorm,
+                        StartSec = s,
+                        EndSec = e
+                    };
+                    _project.Images.Add(img);
+                    if (_overlayWindow != null) _overlayWindow.SelectedItemId = img.Id;
+                    _timeline.SetSelectedLayer(img.Id);
+                }
+                _tabs.SelectedIndex = 2;
+                RefreshAllLists();
+                _lstImages.SelectedIndex = _project.Images.Count - 1;
+                _lblCutStatus.Text = string.Format("Added {0} image overlay(s) via Drag & Drop!", droppedImages.Count);
+                _lblCutStatus.Foreground = DarkTheme.Success;
+                return;
+            }
+
+            if (firstMedia != null)
+            {
+                await LoadNewClipAsync(firstMedia);
+            }
+        }
+
+        private async Task LoadNewClipAsync(string newPath)
+        {
+            try
+            {
+                if (_mpv != null) _mpv.Pause();
+                _lblCutStatus.Text = "Loading dropped media...";
+                _lblCutStatus.Foreground = DarkTheme.AccentLight;
+
+                MediaInfo newInfo = await Task.Run(() => MediaProbeService.Probe(newPath));
+                _inputFilePath = newPath;
+                _project = new EditorProject(newInfo);
+                _timeline.SetProject(_project);
+                _pendingCutIn = -1;
+
+                _lblHeaderInfo.Text = string.Format("{0}  ({1}×{2} @ {3:0.#}fps)",
+                    Path.GetFileName(newPath), newInfo.Width, newInfo.Height, newInfo.Fps);
+                _lblSourceMetaCard.Text = string.Format("File: {0}\nResolution: {1}×{2} ({3:0.#} fps)\nVideo Bitrate: ~{4} kbps ({5})\nAudio Tracks: {6}",
+                    Path.GetFileName(newPath), newInfo.Width, newInfo.Height, newInfo.Fps,
+                    newInfo.VideoBitrateKbps, (newInfo.VideoCodec ?? "").ToUpperInvariant(), newInfo.AudioTracks.Count);
+
+                PopulateAudioTracksUi();
+                RefreshAllLists();
+
+                if (_mpv != null)
+                {
+                    _mpv.LoadFile(newPath, 0);
+                    _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                }
+                _lastMpvTime = 0;
+                RefreshTimeLabel();
+                _lblCutStatus.Text = "Loaded: " + Path.GetFileName(newPath);
+                _lblCutStatus.Foreground = DarkTheme.Success;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Failed to load dropped file:\n" + ex.Message, "Drag & Drop Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         private void OnMainKeyDown(object sender, KeyEventArgs e)
