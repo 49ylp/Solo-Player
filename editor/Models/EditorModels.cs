@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Web.Script.Serialization;
 
 namespace SoloEditor.Models
 {
@@ -17,34 +18,43 @@ namespace SoloEditor.Models
         public double SourceStart { get; set; }
         public double SourceEnd { get; set; }
         public double Speed { get; set; }
+        public double ScalePercent { get; set; }
         public double OutputStart { get; set; }
         public double OutputEnd { get; set; }
         public double SourceDuration { get { return Math.Max(0.0, SourceEnd - SourceStart); } }
         public double OutputDuration { get { return Math.Max(0.0, OutputEnd - OutputStart); } }
     }
 
-    public class CutSegment
+    public class VideoClipItem
     {
         public string Id { get; set; }
-        public double StartSec { get; set; }
-        public double EndSec { get; set; }
-        public CutSegment() { Id = Guid.NewGuid().ToString("N").Substring(0, 8); }
-        public string DisplayLabel
-        {
-            get { return string.Format("Cut {0} -> {1}", TimeFormat.FormatShort(StartSec), TimeFormat.FormatShort(EndSec)); }
-        }
-    }
-
-    public class SpeedSegment
-    {
-        public string Id { get; set; }
-        public double StartSec { get; set; }
-        public double EndSec { get; set; }
+        public double SourceStart { get; set; }
+        public double SourceEnd { get; set; }
         public double Speed { get; set; }
-        public SpeedSegment() { Id = Guid.NewGuid().ToString("N").Substring(0, 8); Speed = 2.0; }
+        public double ScalePercent { get; set; }
+        public double TimelineStart { get; set; }
+        public double TimelineEnd { get; set; }
+
+        public VideoClipItem()
+        {
+            Id = Guid.NewGuid().ToString("N").Substring(0, 8);
+            Speed = 1.0;
+            ScalePercent = 100.0;
+        }
+
+        public double SourceDuration { get { return Math.Max(0.0, SourceEnd - SourceStart); } }
+        public double TimelineDuration { get { return SourceDuration / Math.Max(0.25, Speed); } }
+
         public string DisplayLabel
         {
-            get { return string.Format("{0:0.##}x ({1} -> {2})", Speed, TimeFormat.FormatShort(StartSec), TimeFormat.FormatShort(EndSec)); }
+            get
+            {
+                return string.Format("Clip [{0} -> {1}] {2:0.##}x ({3})",
+                    TimeFormat.FormatShort(SourceStart),
+                    TimeFormat.FormatShort(SourceEnd),
+                    Speed,
+                    TimeFormat.FormatShort(TimelineDuration));
+            }
         }
     }
 
@@ -176,7 +186,7 @@ namespace SoloEditor.Models
 
     public class AudioTrackInfo
     {
-        public int AudioOrderIndex { get; set; } // 0, 1, 2... (for 0:a:index)
+        public int AudioOrderIndex { get; set; }
         public int GlobalStreamIndex { get; set; }
         public int MpvTrackId { get; set; }
         public string Title { get; set; }
@@ -185,7 +195,7 @@ namespace SoloEditor.Models
         public int BitrateKbps { get; set; }
         public int Channels { get; set; }
         public bool Included { get; set; }
-        public double Volume { get; set; } // 0.0 .. 2.0
+        public double Volume { get; set; }
         public float[] WaveformPeaks { get; set; }
 
         public AudioTrackInfo()
@@ -213,7 +223,7 @@ namespace SoloEditor.Models
         public double YNorm { get; set; }
         public double WidthNorm { get; set; }
         public double HeightNorm { get; set; }
-        public int RotationDeg { get; set; } // 0, 90, 180, 270
+        public int RotationDeg { get; set; }
         public bool FlipH { get; set; }
         public bool FlipV { get; set; }
 
@@ -228,9 +238,9 @@ namespace SoloEditor.Models
 
     public class ColorSettings
     {
-        public double Brightness { get; set; } // -0.5 .. 0.5 (default 0)
-        public double Contrast { get; set; }   // 0.5 .. 2.0 (default 1)
-        public double Saturation { get; set; } // 0.0 .. 2.5 (default 1)
+        public double Brightness { get; set; }
+        public double Contrast { get; set; }
+        public double Saturation { get; set; }
         public double FadeInSec { get; set; }
         public double FadeOutSec { get; set; }
 
@@ -300,15 +310,15 @@ namespace SoloEditor.Models
     public class ExportSettings
     {
         public string OutputPath { get; set; }
-        public string Format { get; set; } // mp4, mkv, mov, webm, gif
+        public string Format { get; set; }
         public ExportMode Mode { get; set; }
         public VideoQualityMode VideoQualityMode { get; set; }
         public int VideoBitrateKbps { get; set; }
         public int VideoCrf { get; set; }
         public double TargetSizeMB { get; set; }
-        public string Encoder { get; set; } // auto, h264_nvenc, h264_amf, h264_qsv, libx264, libx265
-        public int ScaleHeight { get; set; } // 0 = original
-        public int TargetFps { get; set; }   // 0 = original
+        public string Encoder { get; set; }
+        public int ScaleHeight { get; set; }
+        public int TargetFps { get; set; }
         public AudioExportMode AudioExportMode { get; set; }
         public AudioCodecMode AudioCodecMode { get; set; }
         public int AudioBitrateKbps { get; set; }
@@ -330,14 +340,24 @@ namespace SoloEditor.Models
         }
     }
 
+    public class ProjectStateSnapshot
+    {
+        public List<VideoClipItem> Clips { get; set; }
+        public List<TextOverlay> Texts { get; set; }
+        public List<ImageOverlay> Images { get; set; }
+        public List<BlurBox> Blurs { get; set; }
+        public List<AudioMuteRange> AudioMutes { get; set; }
+        public CropSettings Crop { get; set; }
+        public ColorSettings Color { get; set; }
+        public List<bool> TrackIncluded { get; set; }
+        public List<double> TrackVolumes { get; set; }
+        public List<string> TrackTitles { get; set; }
+    }
+
     public class EditorProject
     {
         public MediaInfo Source { get; set; }
-        public double TrimStartSec { get; set; }
-        public double TrimEndSec { get; set; }
-        public double GlobalSpeed { get; set; }
-        public List<CutSegment> Cuts { get; set; }
-        public List<SpeedSegment> SpeedZones { get; set; }
+        public List<VideoClipItem> Clips { get; set; }
         public List<TextOverlay> Texts { get; set; }
         public List<ImageOverlay> Images { get; set; }
         public List<BlurBox> Blurs { get; set; }
@@ -348,149 +368,156 @@ namespace SoloEditor.Models
         public EditorProject(MediaInfo source)
         {
             Source = source;
-            TrimStartSec = 0.0;
-            TrimEndSec = source != null ? source.DurationSec : 0.0;
-            GlobalSpeed = 1.0;
-            Cuts = new List<CutSegment>();
-            SpeedZones = new List<SpeedSegment>();
+            Clips = new List<VideoClipItem>();
+            if (source != null && source.DurationSec > 0.02)
+            {
+                Clips.Add(new VideoClipItem
+                {
+                    SourceStart = 0.0,
+                    SourceEnd = source.DurationSec,
+                    Speed = 1.0,
+                    ScalePercent = 100.0
+                });
+            }
             Texts = new List<TextOverlay>();
             Images = new List<ImageOverlay>();
             Blurs = new List<BlurBox>();
             AudioMutes = new List<AudioMuteRange>();
             Crop = new CropSettings();
             Color = new ColorSettings();
+            RecalculateClipLayout();
         }
 
-        public List<TimeRange> ComputeKeptRanges()
+        public void RecalculateClipLayout()
         {
-            double start = Math.Max(0.0, TrimStartSec);
-            double end = Math.Min(Source.DurationSec, TrimEndSec);
-            if (end <= start + 0.02) return new List<TimeRange>();
-
-            var validCuts = Cuts
-                .Select(c => new TimeRange { Start = Math.Max(start, c.StartSec), End = Math.Min(end, c.EndSec) })
-                .Where(c => c.End > c.Start + 0.02)
-                .OrderBy(c => c.Start)
-                .ToList();
-
-            // Merge overlapping cuts
-            var merged = new List<TimeRange>();
-            foreach (var c in validCuts)
+            double cursor = 0.0;
+            foreach (var c in Clips)
             {
-                if (merged.Count == 0 || c.Start > merged[merged.Count - 1].End)
-                {
-                    merged.Add(new TimeRange { Start = c.Start, End = c.End });
-                }
-                else
-                {
-                    merged[merged.Count - 1].End = Math.Max(merged[merged.Count - 1].End, c.End);
-                }
+                if (c.Speed < 0.25) c.Speed = 0.25;
+                if (c.Speed > 4.0) c.Speed = 4.0;
+                if (c.ScalePercent < 100.0) c.ScalePercent = 100.0;
+                if (c.ScalePercent > 250.0) c.ScalePercent = 250.0;
+                c.TimelineStart = cursor;
+                cursor += c.TimelineDuration;
+                c.TimelineEnd = cursor;
             }
-
-            var kept = new List<TimeRange>();
-            double cursor = start;
-            foreach (var cut in merged)
-            {
-                if (cut.Start > cursor + 0.02)
-                {
-                    kept.Add(new TimeRange { Start = cursor, End = cut.Start });
-                }
-                cursor = Math.Max(cursor, cut.End);
-            }
-            if (end > cursor + 0.02)
-            {
-                kept.Add(new TimeRange { Start = cursor, End = end });
-            }
-            return kept;
-        }
-
-        public List<TimelineSlice> BuildTimelineSlices()
-        {
-            var kept = ComputeKeptRanges();
-            var slices = new List<TimelineSlice>();
-            double outCursor = 0.0;
-
-            foreach (var range in kept)
-            {
-                var points = new SortedSet<double>();
-                points.Add(range.Start);
-                points.Add(range.End);
-
-                foreach (var sz in SpeedZones)
-                {
-                    if (sz.EndSec > range.Start + 0.01 && sz.StartSec < range.End - 0.01)
-                    {
-                        points.Add(Math.Max(range.Start, sz.StartSec));
-                        points.Add(Math.Min(range.End, sz.EndSec));
-                    }
-                }
-
-                var ptList = points.ToList();
-                for (int i = 0; i < ptList.Count - 1; i++)
-                {
-                    double a = ptList[i];
-                    double b = ptList[i + 1];
-                    if (b - a <= 0.02) continue;
-
-                    double mid = (a + b) * 0.5;
-                    double spd = GlobalSpeed;
-                    foreach (var sz in SpeedZones)
-                    {
-                        if (mid >= sz.StartSec && mid <= sz.EndSec)
-                        {
-                            spd = sz.Speed;
-                            break;
-                        }
-                    }
-                    if (spd < 0.25) spd = 0.25;
-                    if (spd > 4.0) spd = 4.0;
-
-                    double outDur = (b - a) / spd;
-                    slices.Add(new TimelineSlice
-                    {
-                        SourceStart = a,
-                        SourceEnd = b,
-                        Speed = spd,
-                        OutputStart = outCursor,
-                        OutputEnd = outCursor + outDur
-                    });
-                    outCursor += outDur;
-                }
-            }
-
-            return slices;
         }
 
         public double ComputeTotalOutputDuration()
         {
-            var slices = BuildTimelineSlices();
-            return slices.Count > 0 ? slices[slices.Count - 1].OutputEnd : 0.0;
+            RecalculateClipLayout();
+            return Clips.Count > 0 ? Clips[Clips.Count - 1].TimelineEnd : 0.0;
         }
 
-        public static List<TimeRange> MapSourceRangeToOutputIntervals(double srcStart, double srcEnd, List<TimelineSlice> slices)
+        public VideoClipItem FindClipAtTimelineTime(double timelineSec)
         {
-            var result = new List<TimeRange>();
-            if (srcEnd <= srcStart) return result;
-
-            foreach (var sl in slices)
+            RecalculateClipLayout();
+            for (int i = 0; i < Clips.Count; i++)
             {
-                double a = Math.Max(srcStart, sl.SourceStart);
-                double b = Math.Min(srcEnd, sl.SourceEnd);
-                if (b > a + 0.01)
+                var c = Clips[i];
+                if (timelineSec >= c.TimelineStart && (timelineSec < c.TimelineEnd || i == Clips.Count - 1))
+                    return c;
+            }
+            return Clips.Count > 0 ? Clips[0] : null;
+        }
+
+        public double TimelineTimeToSourceTime(double timelineSec, out VideoClipItem activeClip)
+        {
+            activeClip = FindClipAtTimelineTime(timelineSec);
+            if (activeClip == null) return 0.0;
+            double offset = Math.Max(0.0, Math.Min(activeClip.TimelineDuration, timelineSec - activeClip.TimelineStart));
+            return Math.Min(activeClip.SourceEnd, activeClip.SourceStart + offset * activeClip.Speed);
+        }
+
+        /// <summary>
+        /// Splits the video clip containing timelineSec into two independent clips (CapCut/AE Split).
+        /// Returns the newly created right-hand clip ID, or null if too close to edge.
+        /// </summary>
+        public string SplitClipAtTimelineTime(double timelineSec)
+        {
+            RecalculateClipLayout();
+            for (int i = 0; i < Clips.Count; i++)
+            {
+                var c = Clips[i];
+                if (timelineSec > c.TimelineStart + 0.08 && timelineSec < c.TimelineEnd - 0.08)
                 {
-                    double outA = sl.OutputStart + (a - sl.SourceStart) / sl.Speed;
-                    double outB = sl.OutputStart + (b - sl.SourceStart) / sl.Speed;
-                    if (result.Count > 0 && Math.Abs(outA - result[result.Count - 1].End) < 0.02)
+                    double srcSplit = c.SourceStart + (timelineSec - c.TimelineStart) * c.Speed;
+                    if (srcSplit <= c.SourceStart + 0.08 || srcSplit >= c.SourceEnd - 0.08) return null;
+
+                    var right = new VideoClipItem
                     {
-                        result[result.Count - 1].End = outB;
-                    }
-                    else
-                    {
-                        result.Add(new TimeRange { Start = outA, End = outB });
-                    }
+                        SourceStart = srcSplit,
+                        SourceEnd = c.SourceEnd,
+                        Speed = c.Speed,
+                        ScalePercent = c.ScalePercent
+                    };
+                    c.SourceEnd = srcSplit;
+                    Clips.Insert(i + 1, right);
+                    RecalculateClipLayout();
+                    return right.Id;
                 }
             }
-            return result;
+            return null;
+        }
+
+        public bool DeleteClip(string clipId)
+        {
+            if (Clips.Count <= 1) return false;
+            int idx = Clips.FindIndex(c => c.Id == clipId);
+            if (idx < 0) return false;
+            Clips.RemoveAt(idx);
+            RecalculateClipLayout();
+            return true;
+        }
+
+        public string DuplicateClip(string clipId)
+        {
+            int idx = Clips.FindIndex(c => c.Id == clipId);
+            if (idx < 0) return null;
+            var orig = Clips[idx];
+            var clone = new VideoClipItem
+            {
+                SourceStart = orig.SourceStart,
+                SourceEnd = orig.SourceEnd,
+                Speed = orig.Speed,
+                ScalePercent = orig.ScalePercent
+            };
+            Clips.Insert(idx + 1, clone);
+            RecalculateClipLayout();
+            return clone.Id;
+        }
+
+        public bool MoveClipToIndex(string clipId, int targetIndex)
+        {
+            int cur = Clips.FindIndex(c => c.Id == clipId);
+            if (cur < 0) return false;
+            targetIndex = Math.Max(0, Math.Min(Clips.Count - 1, targetIndex));
+            if (cur == targetIndex) return false;
+            var item = Clips[cur];
+            Clips.RemoveAt(cur);
+            Clips.Insert(targetIndex, item);
+            RecalculateClipLayout();
+            return true;
+        }
+
+        public List<TimelineSlice> BuildTimelineSlices()
+        {
+            RecalculateClipLayout();
+            var slices = new List<TimelineSlice>();
+            foreach (var c in Clips)
+            {
+                if (c.SourceDuration <= 0.02) continue;
+                slices.Add(new TimelineSlice
+                {
+                    SourceStart = c.SourceStart,
+                    SourceEnd = c.SourceEnd,
+                    Speed = c.Speed,
+                    ScalePercent = c.ScalePercent,
+                    OutputStart = c.TimelineStart,
+                    OutputEnd = c.TimelineEnd
+                });
+            }
+            return slices;
         }
 
         public bool RequiresReencode(ExportSettings export)
@@ -498,7 +525,10 @@ namespace SoloEditor.Models
             if (export.Mode == ExportMode.Reencode) return true;
             if (export.Format == "gif" || export.Format == "webm") return true;
             if (Texts.Count > 0 || Images.Count > 0 || Blurs.Count > 0) return true;
-            if (Math.Abs(GlobalSpeed - 1.0) > 0.001 || SpeedZones.Count > 0) return true;
+            foreach (var c in Clips)
+            {
+                if (Math.Abs(c.Speed - 1.0) > 0.001 || Math.Abs(c.ScalePercent - 100.0) > 0.5) return true;
+            }
             if (Crop.Enabled || Crop.RotationDeg != 0 || Crop.FlipH || Crop.FlipV) return true;
             if (Math.Abs(Color.Brightness) > 0.001 || Math.Abs(Color.Contrast - 1.0) > 0.001 ||
                 Math.Abs(Color.Saturation - 1.0) > 0.001 || Color.FadeInSec > 0.01 || Color.FadeOutSec > 0.01) return true;
@@ -517,6 +547,45 @@ namespace SoloEditor.Models
                 if (tr.Included && Math.Abs(tr.Volume - 1.0) > 0.01) return true;
             }
             return false;
+        }
+
+        public string SerializeSnapshot()
+        {
+            var snap = new ProjectStateSnapshot
+            {
+                Clips = Clips,
+                Texts = Texts,
+                Images = Images,
+                Blurs = Blurs,
+                AudioMutes = AudioMutes,
+                Crop = Crop,
+                Color = Color,
+                TrackIncluded = Source.AudioTracks.Select(t => t.Included).ToList(),
+                TrackVolumes = Source.AudioTracks.Select(t => t.Volume).ToList(),
+                TrackTitles = Source.AudioTracks.Select(t => t.Title).ToList()
+            };
+            return new JavaScriptSerializer().Serialize(snap);
+        }
+
+        public void RestoreSnapshot(string json)
+        {
+            var snap = new JavaScriptSerializer().Deserialize<ProjectStateSnapshot>(json);
+            if (snap == null) return;
+            Clips = snap.Clips ?? new List<VideoClipItem>();
+            Texts = snap.Texts ?? new List<TextOverlay>();
+            Images = snap.Images ?? new List<ImageOverlay>();
+            Blurs = snap.Blurs ?? new List<BlurBox>();
+            AudioMutes = snap.AudioMutes ?? new List<AudioMuteRange>();
+            Crop = snap.Crop ?? new CropSettings();
+            Color = snap.Color ?? new ColorSettings();
+
+            for (int i = 0; i < Source.AudioTracks.Count; i++)
+            {
+                if (snap.TrackIncluded != null && i < snap.TrackIncluded.Count) Source.AudioTracks[i].Included = snap.TrackIncluded[i];
+                if (snap.TrackVolumes != null && i < snap.TrackVolumes.Count) Source.AudioTracks[i].Volume = snap.TrackVolumes[i];
+                if (snap.TrackTitles != null && i < snap.TrackTitles.Count) Source.AudioTracks[i].Title = snap.TrackTitles[i];
+            }
+            RecalculateClipLayout();
         }
     }
 

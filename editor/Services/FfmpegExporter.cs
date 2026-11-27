@@ -159,7 +159,7 @@ namespace SoloEditor.Services
             IProgress<ExportProgress> progress,
             CancellationToken ct)
         {
-            var kept = project.ComputeKeptRanges();
+            var kept = project.BuildTimelineSlices();
             var tracks = project.Source.AudioTracks.Where(t => t.Included).ToList();
             bool isMp4OrMov = (export.Format == "mp4" || export.Format == "mov");
 
@@ -169,7 +169,7 @@ namespace SoloEditor.Services
                 var args = new StringBuilder();
                 args.Append("-y -hide_banner -progress pipe:1 -nostats ");
                 args.AppendFormat("-ss {0} -i \"{1}\" -t {2} ",
-                    TimeFormat.Invariant(r.Start), project.Source.FilePath, TimeFormat.Invariant(r.Duration));
+                    TimeFormat.Invariant(r.SourceStart), project.Source.FilePath, TimeFormat.Invariant(r.SourceDuration));
 
                 args.Append("-map 0:v? ");
                 foreach (var tr in tracks)
@@ -202,7 +202,7 @@ namespace SoloEditor.Services
                     var segArgs = new StringBuilder();
                     segArgs.Append("-y -hide_banner -loglevel error ");
                     segArgs.AppendFormat("-ss {0} -i \"{1}\" -t {2} ",
-                        TimeFormat.Invariant(r.Start), project.Source.FilePath, TimeFormat.Invariant(r.Duration));
+                        TimeFormat.Invariant(r.SourceStart), project.Source.FilePath, TimeFormat.Invariant(r.SourceDuration));
                     segArgs.Append("-map 0:v? ");
                     foreach (var tr in tracks)
                     {
@@ -333,10 +333,11 @@ namespace SoloEditor.Services
             // --- VIDEO FILTERGRAPH ---
             if (!isAudioOnly)
             {
-                // 1) Timeline slices (trim + speed)
+                // 1) Timeline slices (trim + speed + per-clip zoom)
+                bool anyClipCustomScale = slices.Any(sl => sl.ScalePercent > 100.5);
                 if (slices.Count == 1 && slices[0].SourceStart <= 0.01 &&
                     slices[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
-                    Math.Abs(slices[0].Speed - 1.0) < 0.001)
+                    Math.Abs(slices[0].Speed - 1.0) < 0.001 && !anyClipCustomScale)
                 {
                     fc.Append("[0:v]setpts=PTS-STARTPTS[vcat];");
                 }
@@ -347,8 +348,16 @@ namespace SoloEditor.Services
                     {
                         var sl = slices[k];
                         string ptsFactor = TimeFormat.Invariant(1.0 / sl.Speed);
-                        fc.AppendFormat("[0:v]trim=start={0}:end={1},setpts=(PTS-STARTPTS)*{2}[vs{3}];",
-                            TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, k);
+                        string zoomFilter = "";
+                        if (sl.ScalePercent > 100.5)
+                        {
+                            double z = sl.ScalePercent / 100.0;
+                            int zw = MakeEven((int)Math.Round(srcW * z));
+                            int zh = MakeEven((int)Math.Round(srcH * z));
+                            zoomFilter = string.Format(",scale={0}:{1}:flags=lanczos,crop={2}:{3}", zw, zh, srcW, srcH);
+                        }
+                        fc.AppendFormat("[0:v]trim=start={0}:end={1},setpts=(PTS-STARTPTS)*{2}{3}[vs{4}];",
+                            TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, zoomFilter, k);
                         vConcatIns.AppendFormat("[vs{0}]", k);
                     }
                     fc.AppendFormat("{0}concat=n={1}:v=1:a=0[vcat];", vConcatIns.ToString(), slices.Count);
@@ -356,12 +365,11 @@ namespace SoloEditor.Services
 
                 lastV = "vcat";
 
-                // 2) Blur boxes (on source-aligned canvas before crop so box stays locked on target)
+                // 2) Blur boxes (Timeline timestamps)
                 for (int bi = 0; bi < project.Blurs.Count; bi++)
                 {
                     var blur = project.Blurs[bi];
-                    var intervals = EditorProject.MapSourceRangeToOutputIntervals(blur.StartSec, blur.EndSec, slices);
-                    if (intervals.Count == 0) continue;
+                    if (blur.EndSec <= blur.StartSec + 0.01) continue;
 
                     int bx = Math.Max(0, Math.Min(srcW - 4, (int)Math.Round(blur.XNorm * srcW)));
                     int by = Math.Max(0, Math.Min(srcH - 4, (int)Math.Round(blur.YNorm * srcH)));
@@ -370,7 +378,7 @@ namespace SoloEditor.Services
                     if (bx + bw > srcW) bw = srcW - bx;
                     if (by + bh > srcH) bh = srcH - by;
 
-                    string enable = BuildEnableExpr(intervals);
+                    string enable = string.Format("between(t,{0},{1})", TimeFormat.Invariant(blur.StartSec), TimeFormat.Invariant(blur.EndSec));
                     string vMain = "vbm_" + bi;
                     string vCropSrc = "vbc_" + bi;
                     string vBlurred = "vbb_" + bi;
@@ -434,14 +442,13 @@ namespace SoloEditor.Services
                     lastV = "vtrans";
                 }
 
-                // 4) Image Overlays
+                // 4) Image Overlays (Timeline timestamps)
                 for (int ii = 0; ii < project.Images.Count; ii++)
                 {
                     int inIdx = imageInputIndices[ii];
                     if (inIdx < 0) continue;
                     var img = project.Images[ii];
-                    var intervals = EditorProject.MapSourceRangeToOutputIntervals(img.StartSec, img.EndSec, slices);
-                    if (intervals.Count == 0) continue;
+                    if (img.EndSec <= img.StartSec + 0.01) continue;
 
                     double nx = project.Crop.Enabled ? (img.XNorm - project.Crop.XNorm) / Math.Max(0.05, project.Crop.WidthNorm) : img.XNorm;
                     double ny = project.Crop.Enabled ? (img.YNorm - project.Crop.YNorm) / Math.Max(0.05, project.Crop.HeightNorm) : img.YNorm;
@@ -455,7 +462,7 @@ namespace SoloEditor.Services
 
                     string imgPad = "img_" + ii;
                     string vOut = "vimg_" + ii;
-                    string enable = BuildEnableExpr(intervals);
+                    string enable = string.Format("between(t,{0},{1})", TimeFormat.Invariant(img.StartSec), TimeFormat.Invariant(img.EndSec));
 
                     string alphaFilter = img.Opacity < 0.99
                         ? string.Format(",colorchannelmixer=aa={0}", TimeFormat.Invariant(img.Opacity))
@@ -468,20 +475,19 @@ namespace SoloEditor.Services
                     lastV = vOut;
                 }
 
-                // 5) Text Overlays (pre-rendered crisp Arabic/Emoji PNGs)
+                // 5) Text Overlays (Timeline timestamps)
                 for (int ti = 0; ti < project.Texts.Count; ti++)
                 {
                     int inIdx = textInputIndices[ti];
                     var txt = project.Texts[ti];
-                    var intervals = EditorProject.MapSourceRangeToOutputIntervals(txt.StartSec, txt.EndSec, slices);
-                    if (intervals.Count == 0) continue;
+                    if (txt.EndSec <= txt.StartSec + 0.01) continue;
 
                     double nx = project.Crop.Enabled ? (txt.XNorm - project.Crop.XNorm) / Math.Max(0.05, project.Crop.WidthNorm) : txt.XNorm;
                     double ny = project.Crop.Enabled ? (txt.YNorm - project.Crop.YNorm) / Math.Max(0.05, project.Crop.HeightNorm) : txt.YNorm;
 
                     int tx = (int)Math.Round(nx * outW);
                     int ty = (int)Math.Round(ny * outH);
-                    string enable = BuildEnableExpr(intervals);
+                    string enable = string.Format("between(t,{0},{1})", TimeFormat.Invariant(txt.StartSec), TimeFormat.Invariant(txt.EndSec));
                     string vOut = "vtxt_" + ti;
 
                     fc.AppendFormat("[{0}][{1}:v]overlay={2}:{3}:repeatlast=1:enable='{4}'[{5}];", lastV, inIdx, tx, ty, enable, vOut);
@@ -543,13 +549,11 @@ namespace SoloEditor.Services
 
                     foreach (var mute in project.AudioMutes)
                     {
-                        if (mute.TargetTrackIndex == -1 || mute.TargetTrackIndex == tr.AudioOrderIndex)
+                        if ((mute.TargetTrackIndex == -1 || mute.TargetTrackIndex == tr.AudioOrderIndex) &&
+                            mute.EndSec > mute.StartSec + 0.01)
                         {
-                            var muteIntervals = EditorProject.MapSourceRangeToOutputIntervals(mute.StartSec, mute.EndSec, slices);
-                            if (muteIntervals.Count > 0)
-                            {
-                                aEffects.Add(string.Format("volume=enable='{0}':volume=0", BuildEnableExpr(muteIntervals)));
-                            }
+                            aEffects.Add(string.Format("volume=enable='between(t,{0},{1})':volume=0",
+                                TimeFormat.Invariant(mute.StartSec), TimeFormat.Invariant(mute.EndSec)));
                         }
                     }
 

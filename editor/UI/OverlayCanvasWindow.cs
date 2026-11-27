@@ -25,6 +25,7 @@ namespace SoloEditor.UI
         public string SelectedItemId { get; set; }
         public event Action<string> ItemSelected;
         public event Action OverlayModified;
+        public event Action BeforeOverlayDrag;
         public event Action BackgroundClicked;
         public event Action<string[], Point?> FilesDropped;
         public event Action<string, string> OverlayContextAction; // (itemId, action: "Scale"|"Position"|"Opacity"|"Duplicate"|"Delete")
@@ -436,6 +437,7 @@ namespace SoloEditor.UI
 
             if (tag is ResizeTag)
             {
+                if (BeforeOverlayDrag != null) BeforeOverlayDrag();
                 _dragTarget = ((ResizeTag)tag).Target;
                 _dragMode = "resize_br";
                 CaptureBounds(_dragTarget);
@@ -449,6 +451,7 @@ namespace SoloEditor.UI
                 string sTag = (string)tag;
                 if (sTag == "CROP_MOVE" || sTag == "CROP_BR" || sTag == "CROP_TL")
                 {
+                    if (BeforeOverlayDrag != null) BeforeOverlayDrag();
                     _dragTarget = _project.Crop;
                     _dragMode = sTag.ToLowerInvariant();
                     _origX = _project.Crop.XNorm;
@@ -461,6 +464,7 @@ namespace SoloEditor.UI
                 }
             }
 
+            if (BeforeOverlayDrag != null) BeforeOverlayDrag();
             _dragTarget = tag;
             _dragMode = "move";
             CaptureBounds(tag);
