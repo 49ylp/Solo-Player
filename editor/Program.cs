@@ -47,6 +47,7 @@ namespace SoloEditor
             }
 
             var app = new Application();
+            DarkTheme.ApplyStudioTheme(DarkTheme.LoadSavedTheme(), false);
             ApplySoloGlassTheme(app);
             var win = new MainWindow(filePath, startAt);
             app.Run(win);
@@ -60,21 +61,72 @@ namespace SoloEditor
 
     <!-- ToolTip -->
     <Style TargetType=""ToolTip"">
-        <Setter Property=""Background"" Value=""#E60D0F17""/>
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
-        <Setter Property=""BorderBrush"" Value=""#8B5CF6""/>
+        <Setter Property=""Background"" Value=""{DynamicResource BgHeaderBrush}""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
         <Setter Property=""BorderThickness"" Value=""1""/>
         <Setter Property=""Padding"" Value=""8,4""/>
         <Setter Property=""FontSize"" Value=""11""/>
     </Style>
 
+    <!-- ContextMenu & MenuItem -->
+    <Style TargetType=""ContextMenu"">
+        <Setter Property=""Background"" Value=""{DynamicResource BgPanelBrush}""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
+        <Setter Property=""BorderThickness"" Value=""1""/>
+        <Setter Property=""Padding"" Value=""4""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""ContextMenu"">
+                    <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
+                            BorderThickness=""1"" CornerRadius=""8"" Padding=""4"">
+                        <StackPanel IsItemsHost=""True"" KeyboardNavigation.DirectionalNavigation=""Cycle""/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType=""Separator"">
+        <Setter Property=""Height"" Value=""1""/>
+        <Setter Property=""Margin"" Value=""4,4""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Separator"">
+                    <Border Background=""{DynamicResource BorderBrushRes}"" Height=""1""/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType=""MenuItem"">
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
+        <Setter Property=""FontSize"" Value=""11.5""/>
+        <Setter Property=""Padding"" Value=""10,6""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""MenuItem"">
+                    <Border x:Name=""bd"" Background=""Transparent"" CornerRadius=""5"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter ContentSource=""Header"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsHighlighted"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
+                            <Setter Property=""Foreground"" Value=""#FFFFFF""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- TextBox -->
     <Style TargetType=""TextBox"">
-        <Setter Property=""Background"" Value=""#1D2235""/>
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
-        <Setter Property=""CaretBrush"" Value=""#A78BFA""/>
-        <Setter Property=""SelectionBrush"" Value=""#8B5CF6""/>
-        <Setter Property=""BorderBrush"" Value=""#2A2F4A""/>
+        <Setter Property=""Background"" Value=""{DynamicResource BgInputBrush}""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
+        <Setter Property=""CaretBrush"" Value=""{DynamicResource AccentLightBrush}""/>
+        <Setter Property=""SelectionBrush"" Value=""{DynamicResource AccentBrush}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource BorderBrushRes}""/>
         <Setter Property=""BorderThickness"" Value=""1""/>
         <Setter Property=""Template"">
             <Setter.Value>
@@ -87,7 +139,7 @@ namespace SoloEditor
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property=""IsKeyboardFocused"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""#8B5CF6""/>
+                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -97,7 +149,7 @@ namespace SoloEditor
 
     <!-- TabItem -->
     <Style TargetType=""TabItem"">
-        <Setter Property=""Foreground"" Value=""#94A3B8""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextMutedBrush}""/>
         <Setter Property=""FontSize"" Value=""11.5""/>
         <Setter Property=""Cursor"" Value=""Hand""/>
         <Setter Property=""Template"">
@@ -108,11 +160,11 @@ namespace SoloEditor
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property=""IsMouseOver"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""Background"" Value=""#1D2235""/>
-                            <Setter Property=""Foreground"" Value=""#F1F3F9""/>
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgInputBrush}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
                         </Trigger>
                         <Trigger Property=""IsSelected"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""Background"" Value=""#8B5CF6""/>
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
                             <Setter Property=""Foreground"" Value=""#FFFFFF""/>
                             <Setter Property=""FontWeight"" Value=""SemiBold""/>
                         </Trigger>
@@ -124,14 +176,14 @@ namespace SoloEditor
 
     <!-- CheckBox -->
     <Style TargetType=""CheckBox"">
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
         <Setter Property=""Cursor"" Value=""Hand""/>
         <Setter Property=""Template"">
             <Setter.Value>
                 <ControlTemplate TargetType=""CheckBox"">
                     <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
                         <Border x:Name=""box"" Width=""16"" Height=""16"" CornerRadius=""4""
-                                Background=""#1D2235"" BorderBrush=""#3B3F61"" BorderThickness=""1.2"" Margin=""0,0,7,0"">
+                                Background=""{DynamicResource BgInputBrush}"" BorderBrush=""{DynamicResource BorderGlowBrush}"" BorderThickness=""1.2"" Margin=""0,0,7,0"">
                             <Path x:Name=""chk"" Data=""M3,8 L6.5,11.5 L13,4.5"" Stroke=""#FFFFFF""
                                   StrokeThickness=""2"" StrokeStartLineCap=""Round"" StrokeEndLineCap=""Round""
                                   Visibility=""Collapsed""/>
@@ -140,12 +192,12 @@ namespace SoloEditor
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property=""IsChecked"" Value=""True"">
-                            <Setter TargetName=""box"" Property=""Background"" Value=""#8B5CF6""/>
-                            <Setter TargetName=""box"" Property=""BorderBrush"" Value=""#A78BFA""/>
+                            <Setter TargetName=""box"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
+                            <Setter TargetName=""box"" Property=""BorderBrush"" Value=""{DynamicResource AccentLightBrush}""/>
                             <Setter TargetName=""chk"" Property=""Visibility"" Value=""Visible""/>
                         </Trigger>
                         <Trigger Property=""IsMouseOver"" Value=""True"">
-                            <Setter TargetName=""box"" Property=""BorderBrush"" Value=""#A78BFA""/>
+                            <Setter TargetName=""box"" Property=""BorderBrush"" Value=""{DynamicResource AccentLightBrush}""/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -153,7 +205,7 @@ namespace SoloEditor
         </Setter>
     </Style>
 
-    <!-- Slider (uosc sleek violet bar + glow thumb) -->
+    <!-- Slider -->
     <Style TargetType=""Slider"">
         <Setter Property=""Height"" Value=""20""/>
         <Setter Property=""Cursor"" Value=""Hand""/>
@@ -161,13 +213,13 @@ namespace SoloEditor
             <Setter.Value>
                 <ControlTemplate TargetType=""Slider"">
                     <Grid VerticalAlignment=""Center"">
-                        <Border Height=""4"" CornerRadius=""2"" Background=""#23283F""/>
+                        <Border Height=""4"" CornerRadius=""2"" Background=""{DynamicResource BgInputBrush}""/>
                         <Track x:Name=""PART_Track"">
                             <Track.DecreaseRepeatButton>
                                 <RepeatButton Command=""Slider.DecreaseLarge"" Focusable=""False"">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType=""RepeatButton"">
-                                            <Border Height=""4"" CornerRadius=""2"" Background=""#8B5CF6""/>
+                                            <Border Height=""4"" CornerRadius=""2"" Background=""{DynamicResource AccentBrush}""/>
                                         </ControlTemplate>
                                     </RepeatButton.Template>
                                 </RepeatButton>
@@ -185,12 +237,13 @@ namespace SoloEditor
                                 <Thumb>
                                     <Thumb.Template>
                                         <ControlTemplate TargetType=""Thumb"">
-                                            <Ellipse x:Name=""dot"" Width=""12"" Height=""12"" Fill=""#F1F3F9"" Stroke=""#8B5CF6"" StrokeThickness=""2""/>
+                                            <Ellipse x:Name=""dot"" Width=""12"" Height=""12"" Fill=""{DynamicResource TextPrimaryBrush}""
+                                                     Stroke=""{DynamicResource AccentBrush}"" StrokeThickness=""2""/>
                                             <ControlTemplate.Triggers>
                                                 <Trigger Property=""IsMouseOver"" Value=""True"">
                                                     <Setter TargetName=""dot"" Property=""Width"" Value=""14""/>
                                                     <Setter TargetName=""dot"" Property=""Height"" Value=""14""/>
-                                                    <Setter TargetName=""dot"" Property=""Fill"" Value=""#A78BFA""/>
+                                                    <Setter TargetName=""dot"" Property=""Fill"" Value=""{DynamicResource AccentLightBrush}""/>
                                                 </Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
@@ -206,16 +259,16 @@ namespace SoloEditor
 
     <!-- ListBox & ListBoxItem -->
     <Style TargetType=""ListBox"">
-        <Setter Property=""Background"" Value=""#10131F""/>
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
-        <Setter Property=""BorderBrush"" Value=""#23263A""/>
+        <Setter Property=""Background"" Value=""{DynamicResource BgHeaderBrush}""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource BorderBrushRes}""/>
         <Setter Property=""BorderThickness"" Value=""1""/>
         <Setter Property=""Padding"" Value=""3""/>
     </Style>
     <Style TargetType=""ListBoxItem"">
         <Setter Property=""Padding"" Value=""7,4""/>
         <Setter Property=""Margin"" Value=""0,1""/>
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
         <Setter Property=""Template"">
             <Setter.Value>
                 <ControlTemplate TargetType=""ListBoxItem"">
@@ -224,10 +277,10 @@ namespace SoloEditor
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property=""IsMouseOver"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""Background"" Value=""#1E2338""/>
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgHoverBrush}""/>
                         </Trigger>
                         <Trigger Property=""IsSelected"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""Background"" Value=""#352861""/>
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
                             <Setter Property=""Foreground"" Value=""#FFFFFF""/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -238,7 +291,7 @@ namespace SoloEditor
 
     <!-- ComboBox & ComboBoxItem -->
     <Style TargetType=""ComboBoxItem"">
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
         <Setter Property=""Background"" Value=""Transparent""/>
         <Setter Property=""Padding"" Value=""8,5""/>
         <Setter Property=""Template"">
@@ -249,7 +302,7 @@ namespace SoloEditor
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property=""IsHighlighted"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""Background"" Value=""#8B5CF6""/>
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
                             <Setter Property=""Foreground"" Value=""#FFFFFF""/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -258,9 +311,9 @@ namespace SoloEditor
         </Setter>
     </Style>
     <Style TargetType=""ComboBox"">
-        <Setter Property=""Foreground"" Value=""#F1F3F9""/>
-        <Setter Property=""Background"" Value=""#1D2235""/>
-        <Setter Property=""BorderBrush"" Value=""#2F3654""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
+        <Setter Property=""Background"" Value=""{DynamicResource BgInputBrush}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource BorderGlowBrush}""/>
         <Setter Property=""BorderThickness"" Value=""1""/>
         <Setter Property=""Cursor"" Value=""Hand""/>
         <Setter Property=""Template"">
@@ -271,19 +324,19 @@ namespace SoloEditor
                                       Focusable=""False"" ClickMode=""Press"">
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType=""ToggleButton"">
-                                    <Border x:Name=""bd"" Background=""#1D2235"" BorderBrush=""#2F3654"" BorderThickness=""1"" CornerRadius=""6"" Padding=""8,4"">
+                                    <Border x:Name=""bd"" Background=""{DynamicResource BgInputBrush}"" BorderBrush=""{DynamicResource BorderGlowBrush}"" BorderThickness=""1"" CornerRadius=""6"" Padding=""8,4"">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width=""*""/>
                                                 <ColumnDefinition Width=""18""/>
                                             </Grid.ColumnDefinitions>
-                                            <Path Grid.Column=""1"" Data=""M4,6 L8,10 L12,6"" Stroke=""#94A3B8"" StrokeThickness=""1.6""
+                                            <Path Grid.Column=""1"" Data=""M4,6 L8,10 L12,6"" Stroke=""{DynamicResource TextMutedBrush}"" StrokeThickness=""1.6""
                                                   HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
                                         </Grid>
                                     </Border>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property=""IsMouseOver"" Value=""True"">
-                                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""#8B5CF6""/>
+                                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -295,7 +348,7 @@ namespace SoloEditor
                         <Popup x:Name=""PART_Popup"" Placement=""Bottom"" IsOpen=""{TemplateBinding IsDropDownOpen}""
                                AllowsTransparency=""True"" Focusable=""False"" PopupAnimation=""Fade"">
                             <Border MinWidth=""{TemplateBinding ActualWidth}"" MaxHeight=""240"" Margin=""0,3,0,0""
-                                    Background=""#141724"" BorderBrush=""#8B5CF6"" BorderThickness=""1"" CornerRadius=""8"" Padding=""3"">
+                                    Background=""{DynamicResource BgPanelBrush}"" BorderBrush=""{DynamicResource AccentBrush}"" BorderThickness=""1"" CornerRadius=""8"" Padding=""3"">
                                 <ScrollViewer VerticalScrollBarVisibility=""Auto"">
                                     <ItemsPresenter/>
                                 </ScrollViewer>
@@ -313,15 +366,15 @@ namespace SoloEditor
             <Setter.Value>
                 <ControlTemplate TargetType=""ProgressBar"">
                     <Grid>
-                        <Border x:Name=""PART_Track"" Background=""#1D2235"" CornerRadius=""6"" BorderBrush=""#2A2F4A"" BorderThickness=""1""/>
-                        <Border x:Name=""PART_Indicator"" HorizontalAlignment=""Left"" CornerRadius=""6"" Background=""#8B5CF6""/>
+                        <Border x:Name=""PART_Track"" Background=""{DynamicResource BgInputBrush}"" CornerRadius=""6"" BorderBrush=""{DynamicResource BorderBrushRes}"" BorderThickness=""1""/>
+                        <Border x:Name=""PART_Indicator"" HorizontalAlignment=""Left"" CornerRadius=""6"" Background=""{DynamicResource AccentBrush}""/>
                     </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
 
-    <!-- Minimal uosc-style ScrollBar -->
+    <!-- ScrollBar -->
     <Style TargetType=""ScrollBar"">
         <Setter Property=""Width"" Value=""7""/>
         <Setter Property=""MinWidth"" Value=""7""/>
@@ -334,10 +387,10 @@ namespace SoloEditor
                             <Thumb>
                                 <Thumb.Template>
                                     <ControlTemplate TargetType=""Thumb"">
-                                        <Border x:Name=""tb"" Background=""#2E3554"" CornerRadius=""3"" Margin=""1""/>
+                                        <Border x:Name=""tb"" Background=""{DynamicResource BorderGlowBrush}"" CornerRadius=""3"" Margin=""1""/>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property=""IsMouseOver"" Value=""True"">
-                                                <Setter TargetName=""tb"" Property=""Background"" Value=""#8B5CF6""/>
+                                                <Setter TargetName=""tb"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -353,6 +406,7 @@ namespace SoloEditor
 
             var dict = (ResourceDictionary)XamlReader.Parse(themeXaml);
             app.Resources.MergedDictionaries.Add(dict);
+            DarkTheme.ApplyStudioTheme(DarkTheme.CurrentTheme, false);
         }
     }
 }

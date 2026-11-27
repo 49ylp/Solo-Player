@@ -186,6 +186,7 @@ namespace SoloEditor.Models
         public int Channels { get; set; }
         public bool Included { get; set; }
         public double Volume { get; set; } // 0.0 .. 2.0
+        public float[] WaveformPeaks { get; set; }
 
         public AudioTrackInfo()
         {

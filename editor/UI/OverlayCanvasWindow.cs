@@ -27,6 +27,7 @@ namespace SoloEditor.UI
         public event Action OverlayModified;
         public event Action BackgroundClicked;
         public event Action<string[], Point?> FilesDropped;
+        public event Action<string, string> OverlayContextAction; // (itemId, action: "Scale"|"Position"|"Opacity"|"Duplicate"|"Delete")
 
         // Drag state
         private object _dragTarget;
@@ -47,6 +48,7 @@ namespace SoloEditor.UI
             Content = _canvas;
 
             _canvas.MouseLeftButtonDown += OnCanvasMouseDown;
+            _canvas.MouseRightButtonUp += OnCanvasRightClick;
             _canvas.MouseMove += OnCanvasMouseMove;
             _canvas.MouseLeftButtonUp += OnCanvasMouseUp;
 
@@ -371,6 +373,47 @@ namespace SoloEditor.UI
                 return bmp;
             }
             catch { return null; }
+        }
+
+        private void OnCanvasRightClick(object sender, MouseButtonEventArgs e)
+        {
+            var fe = e.OriginalSource as FrameworkElement;
+            object tag = null;
+            while (fe != null && fe != _canvas)
+            {
+                if (fe.Tag != null) { tag = fe.Tag; break; }
+                fe = VisualTreeHelper.GetParent(fe) as FrameworkElement;
+            }
+            if (tag == null || tag is string || tag is ResizeTag) return;
+
+            SelectByTarget(tag);
+            string id = null;
+            if (tag is TextOverlay) id = ((TextOverlay)tag).Id;
+            else if (tag is ImageOverlay) id = ((ImageOverlay)tag).Id;
+            else if (tag is BlurBox) id = ((BlurBox)tag).Id;
+            if (id == null) return;
+
+            var menu = new ContextMenu();
+            AddCtxItem(menu, "Scale (S)", () => FireCtx(id, "Scale"));
+            AddCtxItem(menu, "Position (P)", () => FireCtx(id, "Position"));
+            AddCtxItem(menu, "Opacity / Strength (T)", () => FireCtx(id, "Opacity"));
+            menu.Items.Add(new Separator());
+            AddCtxItem(menu, "Duplicate Layer (Ctrl+D)", () => FireCtx(id, "Duplicate"));
+            AddCtxItem(menu, "Delete Layer (Delete)", () => FireCtx(id, "Delete"));
+            menu.IsOpen = true;
+            e.Handled = true;
+        }
+
+        private static void AddCtxItem(ContextMenu m, string label, Action cb)
+        {
+            var mi = new MenuItem { Header = label };
+            mi.Click += (s, e) => cb();
+            m.Items.Add(mi);
+        }
+
+        private void FireCtx(string id, string action)
+        {
+            if (OverlayContextAction != null) OverlayContextAction(id, action);
         }
 
         private void OnCanvasMouseDown(object sender, MouseButtonEventArgs e)

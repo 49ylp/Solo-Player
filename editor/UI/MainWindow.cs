@@ -169,32 +169,31 @@ namespace SoloEditor.UI
         {
             _outerWindowBorder = new Border
             {
-                Background = DarkTheme.BgWindow,
-                BorderBrush = DarkTheme.BorderBrush,
                 BorderThickness = new Thickness(1)
             };
+            _outerWindowBorder.SetResourceReference(Border.BackgroundProperty, "BgWindowBrush");
+            _outerWindowBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
 
             var root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) }); // Custom Solo Player Top Bar + AE Toolbar
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 260 }); // 3-column AE workspace
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(4) });  // Horizontal GridSplitter
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(220), MinHeight = 140 }); // AE Multi-Layer Timeline
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(240), MinHeight = 140 }); // AE Multi-Layer Timeline
 
             // --- 1. CUSTOM BORDERLESS TOP BAR (SOLO PLAYER STYLE + AE TOOLS) ---
             var topBar = new Border
             {
-                Background = DarkTheme.BgHeader,
-                BorderBrush = DarkTheme.BorderBrush,
                 BorderThickness = new Thickness(0, 0, 0, 1),
                 Padding = new Thickness(10, 0, 6, 0)
             };
+            topBar.SetResourceReference(Border.BackgroundProperty, "BgHeaderBrush");
+            topBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
             var topDock = new DockPanel();
 
             // Left: Brand + Composition Name
             var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
             var logoPill = new Border
             {
-                Background = DarkTheme.Accent,
                 CornerRadius = new CornerRadius(5),
                 Width = 22,
                 Height = 22,
@@ -208,6 +207,7 @@ namespace SoloEditor.UI
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
+            logoPill.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
             var appName = DarkTheme.MakeLabel("Solo Editor", false, 12.5, true);
             appName.Margin = new Thickness(0, 0, 10, 0);
             _lblHeaderInfo = DarkTheme.MakeLabel("Loading...", true, 11);
@@ -217,8 +217,27 @@ namespace SoloEditor.UI
             DockPanel.SetDock(brandStack, Dock.Left);
             topDock.Children.Add(brandStack);
 
-            // Right: Save (Same Clip) + Export + Reset + Shortcuts + Solo Player Window Controls
+            // Right: Theme Selector + Shortcuts + Reset + Save + Export + Window Controls
             var rightWinStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var cmbTheme = DarkTheme.MakeComboBox();
+            cmbTheme.ToolTip = "Switch Studio Theme (Violet / Slate Gray / Pure Black)";
+            cmbTheme.Width = 86;
+            cmbTheme.Margin = new Thickness(0, 0, 6, 0);
+            cmbTheme.Items.Add("Violet");
+            cmbTheme.Items.Add("Gray");
+            cmbTheme.Items.Add("Black");
+            cmbTheme.SelectedIndex = (int)DarkTheme.CurrentTheme;
+            WindowChrome.SetIsHitTestVisibleInChrome(cmbTheme, true);
+            cmbTheme.SelectionChanged += (s, e) =>
+            {
+                if (cmbTheme.SelectedIndex >= 0)
+                {
+                    DarkTheme.ApplyStudioTheme((EditorThemeMode)cmbTheme.SelectedIndex, true);
+                    if (_timeline != null) _timeline.Redraw();
+                }
+            };
+
             var btnKeys = MakeTopToolBtn("?", "After Effects Shortcuts");
             btnKeys.Padding = new Thickness(8, 4, 8, 4);
             btnKeys.Click += (s, e) => ShowShortcutsHelp();
@@ -246,6 +265,7 @@ namespace SoloEditor.UI
             var btnClose = DarkTheme.MakeWindowChromeButton("✕", true);
             btnClose.Click += (s, e) => Close();
 
+            rightWinStack.Children.Add(cmbTheme);
             rightWinStack.Children.Add(btnKeys);
             rightWinStack.Children.Add(btnReset);
             rightWinStack.Children.Add(_btnSave);
@@ -305,7 +325,8 @@ namespace SoloEditor.UI
             Grid.SetColumn(leftFrame, 0);
             upperGrid.Children.Add(leftFrame);
 
-            var vSplit1 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Background = DarkTheme.BgWindow, Cursor = Cursors.SizeWE };
+            var vSplit1 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.SizeWE };
+            vSplit1.SetResourceReference(Control.BackgroundProperty, "BgWindowBrush");
             Grid.SetColumn(vSplit1, 1);
             upperGrid.Children.Add(vSplit1);
 
@@ -317,17 +338,18 @@ namespace SoloEditor.UI
             Grid.SetColumn(compFrame, 2);
             upperGrid.Children.Add(compFrame);
 
-            var vSplit2 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Background = DarkTheme.BgWindow, Cursor = Cursors.SizeWE };
+            var vSplit2 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.SizeWE };
+            vSplit2.SetResourceReference(Control.BackgroundProperty, "BgWindowBrush");
             Grid.SetColumn(vSplit2, 3);
             upperGrid.Children.Add(vSplit2);
 
             // Right AE Panel: Effects & Controls Inspector
             _tabs = new TabControl
             {
-                Background = DarkTheme.BgPanel,
                 BorderThickness = new Thickness(0),
                 Padding = new Thickness(4)
             };
+            _tabs.SetResourceReference(Control.BackgroundProperty, "BgPanelBrush");
             _tabs.Items.Add(BuildCutSpeedTab());
             _tabs.Items.Add(BuildTextTab());
             _tabs.Items.Add(BuildImageTab());
@@ -340,7 +362,8 @@ namespace SoloEditor.UI
             root.Children.Add(upperGrid);
 
             // Horizontal Splitter
-            var hSplit = new GridSplitter { Height = 4, VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, Background = DarkTheme.BgWindow, Cursor = Cursors.SizeNS };
+            var hSplit = new GridSplitter { Height = 4, VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.SizeNS };
+            hSplit.SetResourceReference(Control.BackgroundProperty, "BgWindowBrush");
             Grid.SetRow(hSplit, 2);
             root.Children.Add(hSplit);
 
@@ -356,9 +379,54 @@ namespace SoloEditor.UI
             _timeline.TrimChanged += () => RefreshTimeLabel();
             _timeline.LayerSelected += id => OnOverlayItemSelected(id);
             _timeline.LayersModified += () => RefreshAllLists();
+            _timeline.QuickActionRequested += cmd => HandleTimelineQuickAction(cmd);
 
-            _lblCutStatus = DarkTheme.MakeLabel("Drag bars to shift timing • Drag green handles to trim", true, 10.5);
-            var tlFrame = DarkTheme.MakeAePanelFrame("Timeline", _timeline, _lblCutStatus);
+            var tlHeaderTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _lblCutStatus = DarkTheme.MakeLabel("Right-click layers for options • Drag bars to shift", true, 10.5);
+            _lblCutStatus.Margin = new Thickness(0, 0, 10, 0);
+
+            var tlTrimS = DarkTheme.MakeButton("In [", false, false);
+            tlTrimS.ToolTip = "Set Trim Start at Playhead (B)";
+            tlTrimS.Padding = new Thickness(7, 2, 7, 2);
+            tlTrimS.FontSize = 10.5;
+            tlTrimS.Margin = new Thickness(0, 0, 4, 0);
+            tlTrimS.Click += (s, e) => SetTrimStart(_lastMpvTime);
+
+            var tlCutS = DarkTheme.MakeButton("Cut Start", false, false, DarkTheme.IconCut);
+            tlCutS.ToolTip = "Mark start of middle section to cut (C or Ctrl+Shift+D)";
+            tlCutS.Padding = new Thickness(7, 2, 7, 2);
+            tlCutS.FontSize = 10.5;
+            tlCutS.Margin = new Thickness(0, 0, 4, 0);
+            tlCutS.Click += (s, e) => MarkCutIn(_lastMpvTime);
+
+            var tlCutE = DarkTheme.MakeButton("Cut End", false, true, DarkTheme.IconCut);
+            tlCutE.ToolTip = "Delete marked middle section (C or Ctrl+Shift+D)";
+            tlCutE.Padding = new Thickness(7, 2, 7, 2);
+            tlCutE.FontSize = 10.5;
+            tlCutE.Margin = new Thickness(0, 0, 4, 0);
+            tlCutE.Click += (s, e) => MarkCutOutAndAdd(_lastMpvTime);
+
+            var tlTrimE = DarkTheme.MakeButton("] Out", false, false);
+            tlTrimE.ToolTip = "Set Trim End at Playhead (N)";
+            tlTrimE.Padding = new Thickness(7, 2, 7, 2);
+            tlTrimE.FontSize = 10.5;
+            tlTrimE.Margin = new Thickness(0, 0, 8, 0);
+            tlTrimE.Click += (s, e) => SetTrimEnd(_lastMpvTime);
+
+            var tlWave = DarkTheme.MakeButton("Waveforms", false, false);
+            tlWave.ToolTip = "Toggle Audio Waveforms in Timeline (L)";
+            tlWave.Padding = new Thickness(7, 2, 7, 2);
+            tlWave.FontSize = 10.5;
+            tlWave.Click += (s, e) => { _timeline.ShowWaveforms = !_timeline.ShowWaveforms; _timeline.Redraw(); };
+
+            tlHeaderTools.Children.Add(_lblCutStatus);
+            tlHeaderTools.Children.Add(tlTrimS);
+            tlHeaderTools.Children.Add(tlCutS);
+            tlHeaderTools.Children.Add(tlCutE);
+            tlHeaderTools.Children.Add(tlTrimE);
+            tlHeaderTools.Children.Add(tlWave);
+
+            var tlFrame = DarkTheme.MakeAePanelFrame("Timeline", _timeline, tlHeaderTools);
             tlFrame.Margin = new Thickness(4, 0, 4, 4);
             Grid.SetRow(tlFrame, 3);
             root.Children.Add(tlFrame);
@@ -472,11 +540,11 @@ namespace SoloEditor.UI
             // AE Preview Transport Footer
             var footer = new Border
             {
-                Background = DarkTheme.BgHeader,
-                BorderBrush = DarkTheme.BorderBrush,
                 BorderThickness = new Thickness(0, 1, 0, 0),
                 Padding = new Thickness(10, 0, 10, 0)
             };
+            footer.SetResourceReference(Border.BackgroundProperty, "BgHeaderBrush");
+            footer.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
             var dock = new DockPanel();
 
             // Left: AE Violet Timecode Display
@@ -484,12 +552,12 @@ namespace SoloEditor.UI
             _lblTimeDisplay = new TextBlock
             {
                 Text = "00:00.00",
-                Foreground = DarkTheme.AccentLight,
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            _lblTimeDisplay.SetResourceReference(TextBlock.ForegroundProperty, "AccentLightBrush");
             _lblOutDuration = new TextBlock
             {
                 Text = " / Out: 00:00.00",
@@ -1016,6 +1084,7 @@ namespace SoloEditor.UI
                 _overlayWindow.OverlayModified += () => { RefreshAllLists(); };
                 _overlayWindow.ItemSelected += id => OnOverlayItemSelected(id);
                 _overlayWindow.FilesDropped += async (files, normPos) => await HandleDroppedFilesAsync(files, normPos);
+                _overlayWindow.OverlayContextAction += (id, action) => HandleOverlayContextAction(id, action);
                 _overlayWindow.Show();
                 SyncOverlayPosition();
 
@@ -1032,6 +1101,7 @@ namespace SoloEditor.UI
 
                 _lastMpvTime = _initialStartSec;
                 RefreshTimeLabel();
+                ExtractAllWaveformsAsync();
 
                 Task.Run(() =>
                 {
@@ -1556,6 +1626,7 @@ namespace SoloEditor.UI
                     _mpv.LoadFile(_inputFilePath, 0);
                     _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
                 }
+                ExtractAllWaveformsAsync();
 
                 _lblCutStatus.Text = "Saved directly onto clip!";
                 _lblCutStatus.Foreground = DarkTheme.Success;
@@ -1610,15 +1681,199 @@ namespace SoloEditor.UI
                 "PageDn / Ctrl+→  Next Frame\n" +
                 "Left / Right     Seek -5s / +5s\n" +
                 "Home / End       Jump to Start / End\n" +
-                "B                Set Work Area / Trim Start\n" +
-                "N                Set Work Area / Trim End\n" +
-                "Ctrl+Shift+D     Cut Middle (1st: Mark Start, 2nd: Cut End)\n" +
-                "Ctrl+T           Add Text Layer\n" +
-                "Ctrl+I           Add Image Layer\n" +
+                "B / N            Set Work Area Trim Start / End\n" +
+                "C / Ctrl+Shift+D Mark Cut Start -> Cut End (Delete Middle)\n" +
+                "S                Toggle Scale / Zoom on Selected Layer\n" +
+                "P                Toggle Position (X/Y) on Selected Layer\n" +
+                "T                Toggle Opacity / Blur Strength on Layer\n" +
+                "R                Toggle Rotation on Master Video\n" +
+                "[ / ]            Set Layer In / Out Point to Playhead\n" +
+                "Ctrl+D           Duplicate Selected Layer\n" +
+                "Ctrl+T / Ctrl+I  Add Text / Add Image Layer\n" +
                 "Delete           Remove Selected Layer / Cut\n" +
                 "Ctrl+S           Save Directly onto Same Clip\n" +
                 "Ctrl+M / Ctrl+E  Open Export Dialog";
             MessageBox.Show(this, msg, "Solo Editor — Shortcuts", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        private async void ExtractAllWaveformsAsync()
+        {
+            if (_project == null || _project.Source == null) return;
+            var projSnapshot = _project;
+            string pathSnapshot = projSnapshot.Source.FilePath;
+            foreach (var tr in projSnapshot.Source.AudioTracks)
+            {
+                var track = tr;
+                var peaks = await WaveformService.ExtractTrackPeaksAsync(pathSnapshot, track.AudioOrderIndex, 900);
+                if (_project == projSnapshot)
+                {
+                    track.WaveformPeaks = peaks;
+                    _timeline.Redraw();
+                }
+            }
+        }
+
+        private void HandleTimelineQuickAction(string cmd)
+        {
+            if (_project == null || string.IsNullOrEmpty(cmd)) return;
+            if (cmd == "trim_in") SetTrimStart(_lastMpvTime);
+            else if (cmd == "trim_out") SetTrimEnd(_lastMpvTime);
+            else if (cmd == "cut_toggle")
+            {
+                if (_pendingCutIn < 0) MarkCutIn(_lastMpvTime);
+                else MarkCutOutAndAdd(_lastMpvTime);
+            }
+            else if (cmd == "add_text") { _tabs.SelectedIndex = 1; AddNewTextOverlay(); }
+            else if (cmd == "add_img") { _tabs.SelectedIndex = 2; AddNewImageOverlay(); }
+            else if (cmd == "add_blur") { _tabs.SelectedIndex = 3; AddNewBlurBox(); }
+            else if (cmd == "duplicate") DuplicateSelectedLayer();
+            else if (cmd.StartsWith("mute_audio:"))
+            {
+                int idx;
+                if (int.TryParse(cmd.Substring("mute_audio:".Length), out idx))
+                {
+                    string lbl = "Track " + (idx + 1);
+                    foreach (var tr in _project.Source.AudioTracks)
+                        if (tr.AudioOrderIndex == idx && !string.IsNullOrWhiteSpace(tr.Title)) lbl = tr.Title;
+                    _project.AudioMutes.Add(new AudioMuteRange
+                    {
+                        TargetTrackIndex = idx,
+                        TrackLabel = lbl,
+                        StartSec = _lastMpvTime,
+                        EndSec = Math.Min(_project.Source.DurationSec, _lastMpvTime + 3.0)
+                    });
+                    RefreshAllLists();
+                }
+            }
+        }
+
+        private void HandleOverlayContextAction(string id, string action)
+        {
+            OnOverlayItemSelected(id);
+            if (action == "Scale" || action == "Position" || action == "Opacity")
+            {
+                _timeline.TogglePropertyDrawer(action);
+            }
+            else if (action == "Duplicate")
+            {
+                DuplicateSelectedLayer();
+            }
+            else if (action == "Delete")
+            {
+                DeleteLayerById(id);
+            }
+        }
+
+        private void DuplicateSelectedLayer()
+        {
+            if (_project == null) return;
+            string sel = _timeline.SelectedId;
+            if (string.IsNullOrEmpty(sel)) return;
+
+            foreach (var t in _project.Texts)
+            {
+                if (t.Id == sel)
+                {
+                    var copy = new TextOverlay
+                    {
+                        Text = t.Text, FontFamily = t.FontFamily, FontSize = t.FontSize,
+                        ColorHex = t.ColorHex, OutlineColorHex = t.OutlineColorHex, OutlineSize = t.OutlineSize,
+                        BgColorHex = t.BgColorHex, BgOpacity = t.BgOpacity, Bold = t.Bold, Italic = t.Italic,
+                        XNorm = Math.Min(0.85, t.XNorm + 0.04), YNorm = Math.Min(0.85, t.YNorm + 0.04),
+                        WidthNorm = t.WidthNorm, HeightNorm = t.HeightNorm, StartSec = t.StartSec, EndSec = t.EndSec
+                    };
+                    _project.Texts.Add(copy);
+                    OnOverlayItemSelected(copy.Id);
+                    RefreshAllLists();
+                    return;
+                }
+            }
+            foreach (var im in _project.Images)
+            {
+                if (im.Id == sel)
+                {
+                    var copy = new ImageOverlay
+                    {
+                        FilePath = im.FilePath, FileName = im.FileName,
+                        XNorm = Math.Min(0.85, im.XNorm + 0.04), YNorm = Math.Min(0.85, im.YNorm + 0.04),
+                        WidthNorm = im.WidthNorm, HeightNorm = im.HeightNorm, Opacity = im.Opacity,
+                        StartSec = im.StartSec, EndSec = im.EndSec
+                    };
+                    _project.Images.Add(copy);
+                    OnOverlayItemSelected(copy.Id);
+                    RefreshAllLists();
+                    return;
+                }
+            }
+            foreach (var bl in _project.Blurs)
+            {
+                if (bl.Id == sel)
+                {
+                    var copy = new BlurBox
+                    {
+                        XNorm = Math.Min(0.85, bl.XNorm + 0.04), YNorm = Math.Min(0.85, bl.YNorm + 0.04),
+                        WidthNorm = bl.WidthNorm, HeightNorm = bl.HeightNorm, Strength = bl.Strength,
+                        StartSec = bl.StartSec, EndSec = bl.EndSec
+                    };
+                    _project.Blurs.Add(copy);
+                    OnOverlayItemSelected(copy.Id);
+                    RefreshAllLists();
+                    return;
+                }
+            }
+        }
+
+        private void DeleteLayerById(string id)
+        {
+            if (_project == null || string.IsNullOrEmpty(id)) return;
+            _project.Texts.RemoveAll(t => t.Id == id);
+            _project.Images.RemoveAll(i => i.Id == id);
+            _project.Blurs.RemoveAll(b => b.Id == id);
+            _project.AudioMutes.RemoveAll(m => m.Id == id);
+            _timeline.SetSelectedLayer("MASTER_VIDEO");
+            RefreshAllLists();
+        }
+
+        private void SetSelectedLayerInOrOut(bool isIn)
+        {
+            if (_project == null) return;
+            string id = _timeline.SelectedId;
+            if (string.IsNullOrEmpty(id) || id == "MASTER_VIDEO")
+            {
+                if (isIn) SetTrimStart(_lastMpvTime);
+                else SetTrimEnd(_lastMpvTime);
+                return;
+            }
+            foreach (var t in _project.Texts)
+            {
+                if (t.Id == id)
+                {
+                    if (isIn) t.StartSec = Math.Min(_lastMpvTime, t.EndSec - 0.15);
+                    else t.EndSec = Math.Max(t.StartSec + 0.15, _lastMpvTime);
+                    RefreshAllLists();
+                    return;
+                }
+            }
+            foreach (var im in _project.Images)
+            {
+                if (im.Id == id)
+                {
+                    if (isIn) im.StartSec = Math.Min(_lastMpvTime, im.EndSec - 0.15);
+                    else im.EndSec = Math.Max(im.StartSec + 0.15, _lastMpvTime);
+                    RefreshAllLists();
+                    return;
+                }
+            }
+            foreach (var bl in _project.Blurs)
+            {
+                if (bl.Id == id)
+                {
+                    if (isIn) bl.StartSec = Math.Min(_lastMpvTime, bl.EndSec - 0.15);
+                    else bl.EndSec = Math.Max(bl.StartSec + 0.15, _lastMpvTime);
+                    RefreshAllLists();
+                    return;
+                }
+            }
         }
 
         private async Task HandleDroppedFilesAsync(string[] files, Point? dropNormPos)
@@ -1713,6 +1968,7 @@ namespace SoloEditor.UI
                 }
                 _lastMpvTime = 0;
                 RefreshTimeLabel();
+                ExtractAllWaveformsAsync();
                 _lblCutStatus.Text = "Loaded: " + Path.GetFileName(newPath);
                 _lblCutStatus.Foreground = DarkTheme.Success;
             }
@@ -1743,6 +1999,47 @@ namespace SoloEditor.UI
             {
                 if (_pendingCutIn < 0) MarkCutIn(_lastMpvTime);
                 else MarkCutOutAndAdd(_lastMpvTime);
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.D)
+            {
+                DuplicateSelectedLayer();
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.C)
+            {
+                if (_pendingCutIn < 0) MarkCutIn(_lastMpvTime);
+                else MarkCutOutAndAdd(_lastMpvTime);
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.S)
+            {
+                _timeline.TogglePropertyDrawer("Scale");
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.P)
+            {
+                _timeline.TogglePropertyDrawer("Position");
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.T)
+            {
+                _timeline.TogglePropertyDrawer("Opacity");
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.R)
+            {
+                _timeline.TogglePropertyDrawer("Rotation");
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.OemOpenBrackets)
+            {
+                SetSelectedLayerInOrOut(true);
+                e.Handled = true;
+            }
+            else if (!ctrl && e.Key == Key.OemCloseBrackets)
+            {
+                SetSelectedLayerInOrOut(false);
                 e.Handled = true;
             }
             else if (ctrl && e.Key == Key.T)
