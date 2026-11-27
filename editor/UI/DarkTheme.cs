@@ -253,6 +253,8 @@ namespace SoloEditor.UI
         public const string IconReset = "M8,2 A6,6 0 1,1 3,5 L1,5 L4,2 L7,5 L5,5 A4,4 0 1,0 8,4 Z";
         public const string IconUndo = "M7,3 L2,7 L7,11 L7,8.5 C10.5,8.5 12.5,10 13.5,13 C13,9 11,6 7,6 Z";
         public const string IconRedo = "M9,3 L14,7 L9,11 L9,8.5 C5.5,8.5 3.5,10 2.5,13 C3,9 5,6 9,6 Z";
+        public const string IconMountainSmall = "M3,12 L8,4 L13,12 Z";
+        public const string IconMountainsBig = "M1,13 L5.5,4 L9,10 L11,6.5 L15,13 Z";
 
         public static Button MakeButton(string text, bool accent = false, bool danger = false, string iconData = null)
         {

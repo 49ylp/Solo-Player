@@ -91,6 +91,7 @@ namespace SoloEditor.UI
         private ListBox _lstMutes;
 
         private TabControl _tabs;
+        private RowDefinition _timelineRowDef;
         private Button _btnSave;
         private Button _btnExport;
         private bool _isSaving;
@@ -185,9 +186,10 @@ namespace SoloEditor.UI
 
             var root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) }); // Custom Solo Player Top Bar + AE Toolbar
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 260 }); // 3-column AE workspace
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(4) });  // Horizontal GridSplitter
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(240), MinHeight = 140 }); // AE Multi-Layer Timeline
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 200 }); // 3-column AE workspace
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });  // Horizontal GridSplitter (drag to resize timeline height)
+            _timelineRowDef = new RowDefinition { Height = new GridLength(250), MinHeight = 140 };
+            root.RowDefinitions.Add(_timelineRowDef); // AE Multi-Layer Timeline
 
             // --- 1. CUSTOM BORDERLESS TOP BAR (SOLO PLAYER STYLE + AE TOOLS) ---
             var topBar = new Border
@@ -447,10 +449,24 @@ namespace SoloEditor.UI
             tlTrimE.Click += (s, e) => TrimClipEndAtPlayhead();
 
             var tlWave = DarkTheme.MakeButton("Waveforms", false, false);
-            tlWave.ToolTip = "Toggle Audio Waveforms in Timeline (L)";
+            tlWave.ToolTip = "Toggle Audio Waveforms in Timeline";
             tlWave.Padding = new Thickness(7, 2, 7, 2);
             tlWave.FontSize = 10.5;
+            tlWave.Margin = new Thickness(0, 0, 4, 0);
             tlWave.Click += (s, e) => { _timeline.ShowWaveforms = !_timeline.ShowWaveforms; _timeline.Redraw(); };
+
+            var tlExpand = DarkTheme.MakeButton("⇕ Tall", false, false);
+            tlExpand.ToolTip = "Expand / Collapse Timeline Height (or drag top divider)";
+            tlExpand.Padding = new Thickness(7, 2, 7, 2);
+            tlExpand.FontSize = 10.5;
+            tlExpand.Click += (s, e) =>
+            {
+                if (_timelineRowDef == null) return;
+                bool isTall = _timelineRowDef.Height.Value > 330;
+                _timelineRowDef.Height = new GridLength(isTall ? 250 : 420);
+                tlExpand.Content = isTall ? "⇕ Tall" : "⇕ Normal";
+                if (_timeline != null) _timeline.Redraw();
+            };
 
             tlHeaderTools.Children.Add(_lblCutStatus);
             tlHeaderTools.Children.Add(_btnTlUndo);
@@ -461,6 +477,7 @@ namespace SoloEditor.UI
             tlHeaderTools.Children.Add(tlDel);
             tlHeaderTools.Children.Add(tlTrimE);
             tlHeaderTools.Children.Add(tlWave);
+            tlHeaderTools.Children.Add(tlExpand);
 
             var tlFrame = DarkTheme.MakeAePanelFrame("Timeline", _timeline, tlHeaderTools);
             tlFrame.Margin = new Thickness(4, 0, 4, 4);
@@ -2123,6 +2140,7 @@ namespace SoloEditor.UI
                 "P                Toggle Position (X/Y) on Selected Layer\n" +
                 "T                Toggle Opacity / Blur Strength on Layer\n" +
                 "R                Toggle Rotation / Speed on Selected Item\n" +
+                "+ / - / Wheel    Zoom Timeline (to Frame Zoom) / Fit (\\ or Shift+Z)\n" +
                 "[ / ]            Set Layer In / Out Point to Playhead\n" +
                 "Ctrl+T / Ctrl+I  Add Text / Add Image Layer\n" +
                 "Ctrl+S           Save Directly onto Same Clip\n" +
@@ -2138,7 +2156,7 @@ namespace SoloEditor.UI
             foreach (var tr in projSnapshot.Source.AudioTracks)
             {
                 var track = tr;
-                var peaks = await WaveformService.ExtractTrackPeaksAsync(pathSnapshot, track.AudioOrderIndex, 900);
+                var peaks = await WaveformService.ExtractTrackPeaksAsync(pathSnapshot, track.AudioOrderIndex, 2400);
                 if (_project == projSnapshot)
                 {
                     track.WaveformPeaks = peaks;
@@ -2579,6 +2597,21 @@ namespace SoloEditor.UI
             else if (e.Key == Key.End && _project != null)
             {
                 SeekTimelineTo(Math.Max(0, _project.ComputeTotalOutputDuration() - 0.1));
+                e.Handled = true;
+            }
+            else if (e.Key == Key.OemPlus || e.Key == Key.Add)
+            {
+                _timeline.StepZoom(0.12);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.OemMinus || e.Key == Key.Subtract)
+            {
+                _timeline.StepZoom(-0.12);
+                e.Handled = true;
+            }
+            else if (!ctrl && ((shift && e.Key == Key.Z) || e.Key == Key.Oem5))
+            {
+                _timeline.FitZoomToView();
                 e.Handled = true;
             }
             else if (e.Key == Key.Delete)

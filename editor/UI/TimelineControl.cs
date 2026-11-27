@@ -13,6 +13,7 @@ namespace SoloEditor.UI
     {
         private const double LeftColWidth = 285.0;
         private const double RulerHeight = 24.0;
+        private const double ZoomBarHeight = 26.0;
         private const double RowHeight = 32.0;
         private const double AudioRowHeight = 34.0;
         private const double DrawerRowHeight = 46.0;
@@ -23,17 +24,27 @@ namespace SoloEditor.UI
         private string _activeDrawer = ""; // "", "Scale", "Position", "Opacity", "Rotation"
         public bool ShowWaveforms { get; set; }
 
+        // Viewport Zoom & Pan (After Effects Style -> all the way down to individual frames)
+        private double _zoomNorm = 0.0; // 0 = Fit All, 1 = Max Frame Zoom
+        private double _viewStartSec = 0.0;
+        private double _viewDurationSec = 0.0;
+        private bool _updatingZoomUi;
+
         private readonly Canvas _rulerCanvas;
         private readonly StackPanel _layerStack;
         private readonly Canvas _tracksCanvas;
         private readonly ScrollViewer _scrollViewer;
         private readonly Canvas _playheadOverlay;
+        private readonly Slider _sldZoom;
+        private readonly TextBlock _lblZoomInfo;
+        private readonly Canvas _panCanvas;
 
-        private string _dragKind; // "scrub", "clip_left", "clip_right", "clip_move", "bar_move", "bar_left", "bar_right"
+        private string _dragKind; // "scrub", "pan", "panbar", "clip_left", "clip_right", "clip_move", "bar_move", "bar_left", "bar_right"
         private object _dragTarget;
         private double _dragStartX;
         private double _dragStartTime;
         private double _origStartSec, _origEndSec;
+        private double _origViewStartSec;
         private bool _dragMoved;
 
         public string SelectedId { get { return _selectedId; } }
@@ -65,6 +76,7 @@ namespace SoloEditor.UI
 
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(RulerHeight) });
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            RowDefinitions.Add(new RowDefinition { Height = new GridLength(ZoomBarHeight) });
 
             // Header Row
             var headerGrid = new Grid();
@@ -129,9 +141,11 @@ namespace SoloEditor.UI
             _tracksCanvas = new Canvas { ClipToBounds = true, Cursor = Cursors.Hand };
             _tracksCanvas.SetResourceReference(Panel.BackgroundProperty, "BgWindowBrush");
             _tracksCanvas.MouseLeftButtonDown += OnTracksMouseDown;
+            _tracksCanvas.MouseDown += OnTracksAnyMouseDown;
             _tracksCanvas.MouseRightButtonUp += OnTracksRightClick;
             _tracksCanvas.MouseMove += OnTimelineMouseMove;
             _tracksCanvas.MouseLeftButtonUp += OnTimelineMouseUp;
+            _tracksCanvas.MouseUp += OnTimelineAnyMouseUp;
             Grid.SetColumn(_tracksCanvas, 1);
             bodyGrid.Children.Add(_tracksCanvas);
 
@@ -142,15 +156,101 @@ namespace SoloEditor.UI
             _playheadOverlay = new Canvas { IsHitTestVisible = false, Margin = new Thickness(LeftColWidth, 0, 0, 0), ClipToBounds = true };
             Grid.SetRow(_playheadOverlay, 1);
             Children.Add(_playheadOverlay);
+
+            // Row 2: After Effects Bottom Zoom Slider ([▲  ●─────  ▲▲]) + Horizontal Pan Navigator
+            var zoomRowGrid = new Grid();
+            zoomRowGrid.SetResourceReference(Panel.BackgroundProperty, "BgHeaderBrush");
+            zoomRowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(LeftColWidth) });
+            zoomRowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var leftZoomBorder = new Border
+            {
+                BorderThickness = new Thickness(0, 1, 1, 0),
+                Padding = new Thickness(8, 0, 8, 0)
+            };
+            leftZoomBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
+            var zoomDock = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+
+            var btnZoomOut = new Button
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(4, 2, 4, 2),
+                Cursor = Cursors.Hand,
+                ToolTip = "Zoom Out Timeline (-)",
+                Content = DarkTheme.MakeIconPath(DarkTheme.IconMountainSmall, DarkTheme.TextMuted, 10.5)
+            };
+            btnZoomOut.Click += (s, e) => StepZoom(-0.12);
+            DockPanel.SetDock(btnZoomOut, Dock.Left);
+
+            _lblZoomInfo = DarkTheme.MakeLabel("Fit", true, 9.5);
+            _lblZoomInfo.VerticalAlignment = VerticalAlignment.Center;
+            _lblZoomInfo.Width = 52;
+            _lblZoomInfo.TextAlignment = TextAlignment.Right;
+            _lblZoomInfo.Margin = new Thickness(4, 0, 0, 0);
+            DockPanel.SetDock(_lblZoomInfo, Dock.Right);
+
+            var btnZoomIn = new Button
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(4, 2, 4, 2),
+                Cursor = Cursors.Hand,
+                ToolTip = "Zoom In to Frames (+)",
+                Content = DarkTheme.MakeIconPath(DarkTheme.IconMountainsBig, DarkTheme.TextMuted, 13.5)
+            };
+            btnZoomIn.Click += (s, e) => StepZoom(0.12);
+            DockPanel.SetDock(btnZoomIn, Dock.Right);
+
+            _sldZoom = DarkTheme.MakeSlider(0.0, 1.0, 0.0, 0.01);
+            _sldZoom.Margin = new Thickness(6, 0, 6, 0);
+            _sldZoom.ToolTip = "Timeline Zoom (all the way right = Frame Zoom)";
+            _sldZoom.ValueChanged += (s, e) =>
+            {
+                if (_updatingZoomUi) return;
+                SetZoomNormalized(_sldZoom.Value, _currentTimelineTime);
+            };
+
+            zoomDock.Children.Add(btnZoomOut);
+            zoomDock.Children.Add(_lblZoomInfo);
+            zoomDock.Children.Add(btnZoomIn);
+            zoomDock.Children.Add(_sldZoom);
+            leftZoomBorder.Child = zoomDock;
+            Grid.SetColumn(leftZoomBorder, 0);
+            zoomRowGrid.Children.Add(leftZoomBorder);
+
+            _panCanvas = new Canvas { ClipToBounds = true, Cursor = Cursors.SizeWE, ToolTip = "Drag to pan zoomed timeline • Alt+Wheel / Ctrl+Wheel = Zoom" };
+            _panCanvas.SetResourceReference(Panel.BackgroundProperty, "BgWindowBrush");
+            _panCanvas.MouseLeftButtonDown += OnPanBarMouseDown;
+            _panCanvas.MouseMove += OnPanBarMouseMove;
+            _panCanvas.MouseLeftButtonUp += OnPanBarMouseUp;
+            _panCanvas.SizeChanged += (s, e) => DrawPanBar();
+            var rightPanBorder = new Border
+            {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Child = _panCanvas
+            };
+            rightPanBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
+            Grid.SetColumn(rightPanBorder, 1);
+            zoomRowGrid.Children.Add(rightPanBorder);
+
+            Grid.SetRow(zoomRowGrid, 2);
+            Children.Add(zoomRowGrid);
+
+            PreviewMouseWheel += OnTimelinePreviewMouseWheel;
         }
 
         public void SetProject(EditorProject project)
         {
             _project = project;
+            _zoomNorm = 0.0;
+            _viewStartSec = 0.0;
+            _viewDurationSec = 0.0;
             if (_project != null && _project.Clips.Count > 0 && string.IsNullOrEmpty(_selectedId))
             {
                 _selectedId = _project.Clips[0].Id;
             }
+            UpdateZoomSliderAndLabel();
             Redraw();
         }
 
@@ -173,6 +273,21 @@ namespace SoloEditor.UI
         public void UpdateTime(double currentTimelineTime)
         {
             _currentTimelineTime = currentTimelineTime;
+            if (_project != null && _dragKind == null)
+            {
+                double total = GetTotalTimelineDuration();
+                EnsureViewportBounds(total);
+                if (_viewDurationSec < total - 0.02)
+                {
+                    if (_currentTimelineTime > _viewStartSec + _viewDurationSec * 0.94 || _currentTimelineTime < _viewStartSec)
+                    {
+                        _viewStartSec = _currentTimelineTime - _viewDurationSec * 0.15;
+                        EnsureViewportBounds(total);
+                        Redraw();
+                        return;
+                    }
+                }
+            }
             DrawPlayheadOnly();
         }
 
@@ -183,24 +298,116 @@ namespace SoloEditor.UI
             return d > 0.05 ? d : 1.0;
         }
 
+        private double GetFps()
+        {
+            return (_project != null && _project.Source != null && _project.Source.Fps > 1.0)
+                ? _project.Source.Fps : 30.0;
+        }
+
+        private double GetMinViewDuration(double totalDur)
+        {
+            double fps = GetFps();
+            // Frame zoom level: ~16 frames fill the entire timeline viewport
+            double frameWindow = Math.Max(0.20, 16.0 / fps);
+            return Math.Min(totalDur, frameWindow);
+        }
+
+        private void EnsureViewportBounds(double totalDur)
+        {
+            if (totalDur <= 0.01) { _viewStartSec = 0; _viewDurationSec = 1.0; return; }
+            double minDur = GetMinViewDuration(totalDur);
+            if (_viewDurationSec <= 0.01 || _zoomNorm <= 0.001)
+            {
+                _viewDurationSec = totalDur;
+                _viewStartSec = 0.0;
+                return;
+            }
+            if (_viewDurationSec < minDur) _viewDurationSec = minDur;
+            if (_viewDurationSec > totalDur) _viewDurationSec = totalDur;
+            if (_viewStartSec < 0) _viewStartSec = 0;
+            if (_viewStartSec + _viewDurationSec > totalDur)
+                _viewStartSec = Math.Max(0.0, totalDur - _viewDurationSec);
+        }
+
+        public void StepZoom(double deltaNorm)
+        {
+            SetZoomNormalized(_zoomNorm + deltaNorm, _currentTimelineTime);
+        }
+
+        public void FitZoomToView()
+        {
+            SetZoomNormalized(0.0, 0.0);
+        }
+
+        public void SetZoomNormalized(double newZoom, double anchorTimelineTime)
+        {
+            if (_project == null) return;
+            double totalDur = GetTotalTimelineDuration();
+            double minDur = GetMinViewDuration(totalDur);
+            double prevDur = _viewDurationSec > 0.01 ? _viewDurationSec : totalDur;
+            double anchorRatio = prevDur > 0.0001
+                ? Math.Max(0.0, Math.Min(1.0, (anchorTimelineTime - _viewStartSec) / prevDur))
+                : 0.5;
+
+            _zoomNorm = Math.Max(0.0, Math.Min(1.0, newZoom));
+            if (_zoomNorm <= 0.005 || minDur >= totalDur - 0.01)
+            {
+                _zoomNorm = 0.0;
+                _viewDurationSec = totalDur;
+                _viewStartSec = 0.0;
+            }
+            else
+            {
+                _viewDurationSec = totalDur * Math.Pow(minDur / Math.Max(0.01, totalDur), _zoomNorm);
+                _viewStartSec = anchorTimelineTime - anchorRatio * _viewDurationSec;
+                EnsureViewportBounds(totalDur);
+            }
+            UpdateZoomSliderAndLabel();
+            Redraw();
+        }
+
+        private void UpdateZoomSliderAndLabel()
+        {
+            if (_sldZoom == null || _lblZoomInfo == null) return;
+            _updatingZoomUi = true;
+            _sldZoom.Value = _zoomNorm;
+            _updatingZoomUi = false;
+
+            if (_project == null || _zoomNorm <= 0.005)
+            {
+                _lblZoomInfo.Text = "Fit";
+            }
+            else
+            {
+                double fps = GetFps();
+                double visibleFrames = _viewDurationSec * fps;
+                if (visibleFrames <= 120)
+                    _lblZoomInfo.Text = string.Format("{0:0}f", Math.Max(1, Math.Round(visibleFrames)));
+                else
+                    _lblZoomInfo.Text = string.Format("{0:0.#}s", _viewDurationSec);
+            }
+        }
+
         private double TimeToX(double sec)
         {
             double w = _rulerCanvas.ActualWidth;
-            double dur = GetTotalTimelineDuration();
+            double totalDur = GetTotalTimelineDuration();
+            EnsureViewportBounds(totalDur);
             if (w <= 20) return 10;
             double usable = w - 20;
-            double ratio = Math.Max(0, Math.Min(1, sec / dur));
-            return 10 + ratio * usable;
+            double vDur = Math.Max(0.01, _viewDurationSec);
+            return 10.0 + ((sec - _viewStartSec) / vDur) * usable;
         }
 
         private double XToTime(double x)
         {
             double w = _rulerCanvas.ActualWidth;
-            double dur = GetTotalTimelineDuration();
-            if (w <= 20) return 0;
+            double totalDur = GetTotalTimelineDuration();
+            EnsureViewportBounds(totalDur);
+            if (w <= 20) return _viewStartSec;
             double usable = w - 20;
-            double ratio = Math.Max(0, Math.Min(1, (x - 10) / usable));
-            return ratio * dur;
+            double t = _viewStartSec + ((x - 10.0) / usable) * _viewDurationSec;
+            return Math.Max(0.0, Math.Min(totalDur, t));
         }
 
         private VideoClipItem GetSelectedClip()
@@ -263,24 +470,93 @@ namespace SoloEditor.UI
 
             _project.RecalculateClipLayout();
             double dur = GetTotalTimelineDuration();
+            EnsureViewportBounds(dur);
+            double vStart = _viewStartSec;
+            double vEnd = vStart + _viewDurationSec;
             double usableW = w - 20;
+            double fps = GetFps();
+            double pxPerFrame = usableW / Math.Max(1.0, _viewDurationSec * fps);
 
-            // 1. Time Ruler ticks
-            int tickCount = Math.Max(4, (int)(usableW / 95));
-            double step = dur / tickCount;
-            for (int i = 0; i <= tickCount; i++)
+            // 1. After Effects Ruler (Frame ticks at deep zoom, clean intervals otherwise)
+            if (pxPerFrame >= 8.0)
             {
-                double t = i * step;
-                double tx = TimeToX(t);
-                _rulerCanvas.Children.Add(new Line
+                double frameDur = 1.0 / fps;
+                int startFrame = Math.Max(0, (int)Math.Floor(vStart * fps));
+                int endFrame = (int)Math.Ceiling(vEnd * fps);
+                int labelEvery = pxPerFrame >= 55 ? 1 : (pxPerFrame >= 28 ? 2 : (pxPerFrame >= 14 ? 5 : 10));
+
+                for (int f = startFrame; f <= endFrame; f++)
                 {
-                    X1 = tx, Y1 = 15, X2 = tx, Y2 = RulerHeight,
-                    Stroke = DarkTheme.TextMuted, StrokeThickness = 1
-                });
-                var lbl = new TextBlock { Text = TimeFormat.FormatShort(t), Foreground = DarkTheme.TextMuted, FontSize = 10 };
-                Canvas.SetLeft(lbl, Math.Min(w - 36, tx + 3));
-                Canvas.SetTop(lbl, 3);
-                _rulerCanvas.Children.Add(lbl);
+                    double ft = f * frameDur;
+                    if (ft > dur + frameDur) break;
+                    double fx = TimeToX(ft);
+                    if (fx < -10 || fx > w + 10) continue;
+
+                    bool isMajor = (f % labelEvery == 0);
+                    _rulerCanvas.Children.Add(new Line
+                    {
+                        X1 = fx, Y1 = isMajor ? 10 : 17, X2 = fx, Y2 = RulerHeight,
+                        Stroke = isMajor ? DarkTheme.AccentLight : DarkTheme.BorderBrush,
+                        StrokeThickness = isMajor ? 1.2 : 0.8
+                    });
+
+                    if (isMajor && fx <= w - 30)
+                    {
+                        int secWhole = (int)Math.Floor(ft + 1e-6);
+                        int remF = f - (int)Math.Round(secWhole * fps);
+                        if (remF < 0) remF = 0;
+                        string fText = string.Format("{0:00}:{1:00}+{2:00}f", secWhole / 60, secWhole % 60, remF);
+                        var lbl = new TextBlock { Text = fText, Foreground = DarkTheme.TextPrimary, FontSize = 9.5, FontFamily = new FontFamily("Consolas") };
+                        Canvas.SetLeft(lbl, Math.Max(2, fx + 3));
+                        Canvas.SetTop(lbl, 2);
+                        _rulerCanvas.Children.Add(lbl);
+                    }
+                }
+            }
+            else
+            {
+                double targetSec = (_viewDurationSec * 90.0) / Math.Max(100.0, usableW);
+                double[] niceSteps = new[] { 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0 };
+                double step = niceSteps[niceSteps.Length - 1];
+                foreach (double ns in niceSteps)
+                {
+                    if (ns >= targetSec) { step = ns; break; }
+                }
+                double firstTick = Math.Floor(vStart / step) * step;
+                for (double t = firstTick; t <= vEnd + step * 0.5; t += step)
+                {
+                    if (t < -0.001 || t > dur + 0.001) continue;
+                    double tx = TimeToX(t);
+                    _rulerCanvas.Children.Add(new Line
+                    {
+                        X1 = tx, Y1 = 14, X2 = tx, Y2 = RulerHeight,
+                        Stroke = DarkTheme.TextMuted, StrokeThickness = 1
+                    });
+                    if (tx >= 0 && tx < w - 34)
+                    {
+                        string tStr = step < 1.0 ? string.Format("{0:0.0}s", t) : TimeFormat.FormatShort(t);
+                        var lbl = new TextBlock { Text = tStr, Foreground = DarkTheme.TextMuted, FontSize = 10 };
+                        Canvas.SetLeft(lbl, tx + 3);
+                        Canvas.SetTop(lbl, 3);
+                        _rulerCanvas.Children.Add(lbl);
+                    }
+                    // Minor sub-ticks
+                    double subStep = step / 4.0;
+                    for (int s = 1; s < 4; s++)
+                    {
+                        double st = t + s * subStep;
+                        if (st > dur) break;
+                        double sx = TimeToX(st);
+                        if (sx >= 0 && sx <= w)
+                        {
+                            _rulerCanvas.Children.Add(new Line
+                            {
+                                X1 = sx, Y1 = 19, X2 = sx, Y2 = RulerHeight,
+                                Stroke = DarkTheme.BorderBrush, StrokeThickness = 0.8
+                            });
+                        }
+                    }
+                }
             }
 
             CollectLayerRows();
@@ -297,6 +573,8 @@ namespace SoloEditor.UI
             for (int ci = 0; ci < _project.Clips.Count; ci++)
             {
                 var clip = _project.Clips[ci];
+                if (clip.TimelineEnd < vStart || clip.TimelineStart > vEnd) continue;
+
                 double cx1 = TimeToX(clip.TimelineStart);
                 double cx2 = TimeToX(clip.TimelineEnd);
                 double cw = Math.Max(6, cx2 - cx1 - 2);
@@ -321,10 +599,11 @@ namespace SoloEditor.UI
                 if (ShowWaveforms && _project.Source.AudioTracks.Count > 0 && _project.Source.AudioTracks[0].WaveformPeaks != null)
                 {
                     DrawClipWaveformSlice(_project.Source.AudioTracks[0].WaveformPeaks, clip,
-                        cx1 + 2, yCursor + 5, Math.Max(2, cw - 4), RowHeight - 10, DarkTheme.AccentLight, 0.38);
+                        yCursor + 5, RowHeight - 10, DarkTheme.AccentLight, 0.38);
                 }
 
-                if (cw > 42)
+                double visLeft = Math.Max(6, cx1 + 6);
+                if (cx2 - visLeft > 32)
                 {
                     string lblTxt = string.Format("#{0} {1:0.##}x", ci + 1, clip.Speed);
                     if (clip.ScalePercent > 101) lblTxt += string.Format(" ({0:0}%)", clip.ScalePercent);
@@ -336,7 +615,7 @@ namespace SoloEditor.UI
                         FontWeight = FontWeights.SemiBold,
                         IsHitTestVisible = false
                     };
-                    Canvas.SetLeft(clipLbl, cx1 + 6);
+                    Canvas.SetLeft(clipLbl, visLeft);
                     Canvas.SetTop(clipLbl, yCursor + 8);
                     _tracksCanvas.Children.Add(clipLbl);
                 }
@@ -371,6 +650,7 @@ namespace SoloEditor.UI
 
                     foreach (var clip in _project.Clips)
                     {
+                        if (clip.TimelineEnd < vStart || clip.TimelineStart > vEnd) continue;
                         double cx1 = TimeToX(clip.TimelineStart);
                         double cx2 = TimeToX(clip.TimelineEnd);
                         double cw = Math.Max(4, cx2 - cx1 - 2);
@@ -381,7 +661,7 @@ namespace SoloEditor.UI
                         if (tr.WaveformPeaks != null && tr.WaveformPeaks.Length > 0)
                         {
                             DrawClipWaveformSlice(tr.WaveformPeaks, clip,
-                                cx1 + 1, yCursor + 5, Math.Max(2, cw - 2), AudioRowHeight - 10,
+                                yCursor + 5, AudioRowHeight - 10,
                                 waveColor, tr.Included ? 0.85 : 0.25);
                         }
                     }
@@ -442,16 +722,54 @@ namespace SoloEditor.UI
             }
 
             _tracksCanvas.Height = Math.Max(RowHeight * 3, yCursor + 10);
+
+            // Overlay faint vertical Frame Grid lines when zoomed to frame level
+            if (pxPerFrame >= 12.0)
+            {
+                double frameDur = 1.0 / fps;
+                int f0 = Math.Max(0, (int)Math.Floor(vStart * fps));
+                int f1 = (int)Math.Ceiling(vEnd * fps);
+                for (int f = f0; f <= f1; f++)
+                {
+                    double fx = TimeToX(f * frameDur);
+                    if (fx < 0 || fx > w) continue;
+                    _tracksCanvas.Children.Add(new Line
+                    {
+                        X1 = fx, Y1 = 0, X2 = fx, Y2 = _tracksCanvas.Height,
+                        Stroke = DarkTheme.BrushFrom("#22FFFFFF"),
+                        StrokeThickness = 0.7,
+                        IsHitTestVisible = false
+                    });
+                }
+            }
+
+            UpdateZoomSliderAndLabel();
+            DrawPanBar();
             DrawPlayheadOnly();
         }
 
-        private void DrawClipWaveformSlice(float[] allPeaks, VideoClipItem clip, double xStart, double yTop, double width, double height, Brush color, double opacity)
+        private void DrawClipWaveformSlice(float[] allPeaks, VideoClipItem clip, double yTop, double height, Brush color, double opacity)
         {
-            if (allPeaks == null || allPeaks.Length < 2 || width < 4 || _project.Source.DurationSec <= 0) return;
+            if (allPeaks == null || allPeaks.Length < 2 || _project == null || _project.Source.DurationSec <= 0 || clip.TimelineDuration <= 0.005)
+                return;
 
+            double vStart = _viewStartSec;
+            double vEnd = vStart + _viewDurationSec;
+            double visStart = Math.Max(clip.TimelineStart, vStart);
+            double visEnd = Math.Min(clip.TimelineEnd, vEnd);
+            if (visEnd <= visStart) return;
+
+            double vx1 = TimeToX(visStart) + 1;
+            double vx2 = TimeToX(visEnd) - 1;
+            double width = vx2 - vx1;
+            if (width < 2) return;
+
+            double srcVisStart = clip.SourceStart + (visStart - clip.TimelineStart) * clip.Speed;
+            double srcVisEnd = clip.SourceStart + (visEnd - clip.TimelineStart) * clip.Speed;
             double dur = _project.Source.DurationSec;
-            int idxStart = Math.Max(0, Math.Min(allPeaks.Length - 2, (int)Math.Floor((clip.SourceStart / dur) * (allPeaks.Length - 1))));
-            int idxEnd = Math.Max(idxStart + 1, Math.Min(allPeaks.Length - 1, (int)Math.Ceiling((clip.SourceEnd / dur) * (allPeaks.Length - 1))));
+
+            int idxStart = Math.Max(0, Math.Min(allPeaks.Length - 2, (int)Math.Floor((srcVisStart / dur) * (allPeaks.Length - 1))));
+            int idxEnd = Math.Max(idxStart + 1, Math.Min(allPeaks.Length - 1, (int)Math.Ceiling((srcVisEnd / dur) * (allPeaks.Length - 1))));
             int sliceLen = idxEnd - idxStart + 1;
             if (sliceLen < 2) return;
 
@@ -461,16 +779,16 @@ namespace SoloEditor.UI
 
             using (var ctx = geo.Open())
             {
-                ctx.BeginFigure(new Point(xStart, midY), true, true);
+                ctx.BeginFigure(new Point(vx1, midY), true, true);
                 for (int i = 0; i < sliceLen; i++)
                 {
-                    double px = xStart + (i / (double)(sliceLen - 1)) * width;
+                    double px = vx1 + (i / (double)(sliceLen - 1)) * width;
                     double py = midY - Math.Max(0.5, allPeaks[idxStart + i] * halfH);
                     ctx.LineTo(new Point(px, py), true, false);
                 }
                 for (int i = sliceLen - 1; i >= 0; i--)
                 {
-                    double px = xStart + (i / (double)(sliceLen - 1)) * width;
+                    double px = vx1 + (i / (double)(sliceLen - 1)) * width;
                     double py = midY + Math.Max(0.5, allPeaks[idxStart + i] * halfH);
                     ctx.LineTo(new Point(px, py), true, false);
                 }
@@ -745,9 +1063,12 @@ namespace SoloEditor.UI
             }
             foreach (var r in toRemove) _rulerCanvas.Children.Remove(r);
 
-            if (_project == null || _rulerCanvas.ActualWidth < 40) return;
+            double w = _rulerCanvas.ActualWidth;
+            if (_project == null || w < 40) return;
 
             double px = TimeToX(_currentTimelineTime);
+            if (px < 0 || px > w) return;
+
             var head = new Polygon
             {
                 Points = new PointCollection(new[] { new Point(px - 6, 4), new Point(px + 6, 4), new Point(px, 16) }),
@@ -1144,6 +1465,18 @@ namespace SoloEditor.UI
                 return;
             }
 
+            if (_dragKind == "pan")
+            {
+                double usable = Math.Max(10, _tracksCanvas.ActualWidth - 20);
+                double totalDur = GetTotalTimelineDuration();
+                EnsureViewportBounds(totalDur);
+                double dx = p.X - _dragStartX;
+                _viewStartSec = _origViewStartSec - (dx / usable) * _viewDurationSec;
+                EnsureViewportBounds(totalDur);
+                Redraw();
+                return;
+            }
+
             double t = XToTime(p.X);
 
             if (_dragKind == "scrub")
@@ -1233,12 +1566,146 @@ namespace SoloEditor.UI
         {
             if (_dragKind != null)
             {
-                bool wasEdit = (_dragKind != "scrub" && _dragMoved);
+                bool wasEdit = (_dragKind != "scrub" && _dragKind != "pan" && _dragMoved);
                 _dragKind = null;
                 _dragTarget = null;
                 if (_rulerCanvas.IsMouseCaptured) _rulerCanvas.ReleaseMouseCapture();
                 if (_tracksCanvas.IsMouseCaptured) _tracksCanvas.ReleaseMouseCapture();
                 if (wasEdit && LayersModified != null) LayersModified();
+            }
+        }
+
+        private void OnTracksAnyMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (_project == null) return;
+            bool isAltLeft = (e.ChangedButton == MouseButton.Left && (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt);
+            if (e.ChangedButton == MouseButton.Middle || isAltLeft)
+            {
+                _dragKind = "pan";
+                _dragStartX = e.GetPosition(_tracksCanvas).X;
+                _origViewStartSec = _viewStartSec;
+                _tracksCanvas.CaptureMouse();
+                e.Handled = true;
+            }
+        }
+
+        private void OnTimelineAnyMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (_dragKind == "pan")
+            {
+                _dragKind = null;
+                if (_tracksCanvas.IsMouseCaptured) _tracksCanvas.ReleaseMouseCapture();
+                e.Handled = true;
+            }
+        }
+
+        private void OnTimelinePreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (_project == null) return;
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+            bool alt = (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+            double totalDur = GetTotalTimelineDuration();
+            EnsureViewportBounds(totalDur);
+
+            if (shift)
+            {
+                double panStep = (_viewDurationSec * 0.14) * (e.Delta > 0 ? -1 : 1);
+                _viewStartSec += panStep;
+                EnsureViewportBounds(totalDur);
+                Redraw();
+                e.Handled = true;
+                return;
+            }
+
+            Point rulerPos = e.GetPosition(_rulerCanvas);
+            bool overRulerOrZoomBar = (rulerPos.Y >= 0 && rulerPos.Y <= RulerHeight) || _panCanvas.IsMouseOver;
+            bool noVertOverflow = _scrollViewer.ScrollableHeight <= 1.0;
+
+            if (ctrl || alt || overRulerOrZoomBar || noVertOverflow)
+            {
+                Point p = e.GetPosition(_tracksCanvas);
+                double anchor = (p.X >= 0 && p.X <= _tracksCanvas.ActualWidth) ? XToTime(p.X) : _currentTimelineTime;
+                double step = e.Delta > 0 ? 0.08 : -0.08;
+                SetZoomNormalized(_zoomNorm + step, anchor);
+                e.Handled = true;
+            }
+        }
+
+        private void DrawPanBar()
+        {
+            if (_panCanvas == null) return;
+            _panCanvas.Children.Clear();
+            double pw = _panCanvas.ActualWidth;
+            double ph = _panCanvas.ActualHeight;
+            if (pw < 20 || ph < 8 || _project == null) return;
+
+            double total = GetTotalTimelineDuration();
+            EnsureViewportBounds(total);
+            double startRatio = Math.Max(0, Math.Min(1, _viewStartSec / Math.Max(0.01, total)));
+            double lenRatio = Math.Max(0.02, Math.Min(1.0 - startRatio, _viewDurationSec / Math.Max(0.01, total)));
+
+            double thumbX = startRatio * pw;
+            double thumbW = Math.Max(22.0, lenRatio * pw);
+            if (thumbX + thumbW > pw) thumbX = Math.Max(0, pw - thumbW);
+
+            var thumb = new Border
+            {
+                Width = thumbW,
+                Height = Math.Max(8, ph - 10),
+                CornerRadius = new CornerRadius(4),
+                Background = _zoomNorm > 0.01 ? DarkTheme.Accent : DarkTheme.BorderBrush,
+                BorderBrush = _zoomNorm > 0.01 ? DarkTheme.AccentLight : Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                Opacity = _zoomNorm > 0.01 ? 0.92 : 0.45,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(thumb, thumbX);
+            Canvas.SetTop(thumb, 5);
+            _panCanvas.Children.Add(thumb);
+
+            // Subtle label inside pan bar when zoomed in
+            if (_zoomNorm > 0.01 && pw > 160)
+            {
+                string span = string.Format("View: {0} - {1}  (Alt+Drag / Shift+Wheel to Pan)",
+                    TimeFormat.FormatShort(_viewStartSec), TimeFormat.FormatShort(_viewStartSec + _viewDurationSec));
+                var txt = new TextBlock { Text = span, Foreground = DarkTheme.TextMuted, FontSize = 9.5, IsHitTestVisible = false };
+                Canvas.SetLeft(txt, 8);
+                Canvas.SetTop(txt, 5);
+                _panCanvas.Children.Add(txt);
+            }
+        }
+
+        private void OnPanBarMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (_project == null) return;
+            _dragKind = "panbar";
+            _dragStartX = e.GetPosition(_panCanvas).X;
+            _origViewStartSec = _viewStartSec;
+            _panCanvas.CaptureMouse();
+            e.Handled = true;
+        }
+
+        private void OnPanBarMouseMove(object sender, MouseEventArgs e)
+        {
+            if (_dragKind != "panbar" || _project == null) return;
+            double pw = _panCanvas.ActualWidth;
+            if (pw < 20) return;
+            double total = GetTotalTimelineDuration();
+            EnsureViewportBounds(total);
+            double dx = e.GetPosition(_panCanvas).X - _dragStartX;
+            _viewStartSec = _origViewStartSec + (dx / pw) * total;
+            EnsureViewportBounds(total);
+            Redraw();
+        }
+
+        private void OnPanBarMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (_dragKind == "panbar")
+            {
+                _dragKind = null;
+                if (_panCanvas.IsMouseCaptured) _panCanvas.ReleaseMouseCapture();
+                e.Handled = true;
             }
         }
 
