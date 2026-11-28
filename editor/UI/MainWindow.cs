@@ -100,6 +100,7 @@ namespace SoloEditor.UI
         private bool _isSaving;
         private double _lastMpvTime;
         private bool _isSeekingCutSkip;
+        private string _currentLoadedMpvFile;
 
         public MainWindow(string filePath, double startSec)
         {
@@ -202,10 +203,13 @@ namespace SoloEditor.UI
             };
             topBar.SetResourceReference(Border.BackgroundProperty, "BgHeaderBrush");
             topBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
-            var topDock = new DockPanel();
+            var topGrid = new Grid();
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // Left: Brand + Composition Name
-            var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            // Left: Brand + Composition Name (bounded, ellipsis to prevent any overlap)
+            var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), MaxWidth = 270 };
             var logoPill = new Border
             {
                 CornerRadius = new CornerRadius(5),
@@ -223,16 +227,18 @@ namespace SoloEditor.UI
             };
             logoPill.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
             var appName = DarkTheme.MakeLabel("Solo Editor", false, 12.5, true);
-            appName.Margin = new Thickness(0, 0, 10, 0);
+            appName.Margin = new Thickness(0, 0, 8, 0);
             _lblHeaderInfo = DarkTheme.MakeLabel("Loading...", true, 11);
+            _lblHeaderInfo.MaxWidth = 160;
+            _lblHeaderInfo.TextTrimming = TextTrimming.CharacterEllipsis;
             brandStack.Children.Add(logoPill);
             brandStack.Children.Add(appName);
             brandStack.Children.Add(_lblHeaderInfo);
-            DockPanel.SetDock(brandStack, Dock.Left);
-            topDock.Children.Add(brandStack);
+            Grid.SetColumn(brandStack, 0);
+            topGrid.Children.Add(brandStack);
 
             // Right: Theme Selector + Shortcuts + Reset + Save + Export + Window Controls
-            var rightWinStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var rightWinStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
 
             var cmbTheme = DarkTheme.MakeComboBox();
             cmbTheme.ToolTip = "Switch Studio Theme (Violet / Slate Gray / Pure Black)";
@@ -287,10 +293,10 @@ namespace SoloEditor.UI
             rightWinStack.Children.Add(btnMin);
             rightWinStack.Children.Add(_btnMaxRestore);
             rightWinStack.Children.Add(btnClose);
-            DockPanel.SetDock(rightWinStack, Dock.Right);
-            topDock.Children.Add(rightWinStack);
+            Grid.SetColumn(rightWinStack, 2);
+            topGrid.Children.Add(rightWinStack);
 
-            // Center: CapCut / AE Quick Tools Bar with Crisp Vector Icons
+            // Center: CapCut / AE Quick Tools Bar (bounded safely in Column 1 with clip/scroll)
             var toolStrip = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             _btnUndo = MakeTopToolBtn("", "Undo (Ctrl+Z)", false, false, DarkTheme.IconUndo);
             _btnUndo.Click += (s, e) => Undo();
@@ -330,9 +336,19 @@ namespace SoloEditor.UI
             toolStrip.Children.Add(tImg);
             toolStrip.Children.Add(tBlur);
             toolStrip.Children.Add(tCrop);
-            topDock.Children.Add(toolStrip);
 
-            topBar.Child = topDock;
+            var toolScroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Focusable = false,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Content = toolStrip
+            };
+            Grid.SetColumn(toolScroll, 1);
+            topGrid.Children.Add(toolScroll);
+
+            topBar.Child = topGrid;
             Grid.SetRow(topBar, 0);
             root.Children.Add(topBar);
 
@@ -791,7 +807,7 @@ namespace SoloEditor.UI
                 }
                 else
                 {
-                    await LoadNewClipAsync(asset.FilePath);
+                    await AppendVideoFileToProjectAsync(asset.FilePath);
                 }
             }
         }
@@ -1376,6 +1392,8 @@ namespace SoloEditor.UI
 
                 _lblHeaderInfo.Text = string.Format("{0}  ({1}×{2} @ {3:0.#}fps)",
                     Path.GetFileName(_inputFilePath), info.Width, info.Height, info.Fps);
+                _lblHeaderInfo.ToolTip = _lblHeaderInfo.Text;
+                _currentLoadedMpvFile = _inputFilePath;
 
                 _lblSourceMetaCard.Text = string.Format("File: {0}\nResolution: {1}×{2} ({3:0.#} fps)\nVideo Bitrate: ~{4} kbps ({5})\nAudio Tracks: {6}",
                     Path.GetFileName(_inputFilePath),
@@ -1564,7 +1582,17 @@ namespace SoloEditor.UI
             RefreshTimeLabel();
             RefreshOverlayNow();
             _mpv.SetSpeed(clip.Speed);
-            _mpv.SeekAbsolute(sourceSec);
+
+            string targetFile = (!string.IsNullOrEmpty(clip.SourceFilePath)) ? clip.SourceFilePath : (_project != null && _project.Source != null ? _project.Source.FilePath : null);
+            if (!string.IsNullOrEmpty(targetFile) && !string.Equals(_currentLoadedMpvFile, targetFile, StringComparison.OrdinalIgnoreCase))
+            {
+                _mpv.LoadFile(targetFile, sourceSec);
+                _currentLoadedMpvFile = targetFile;
+            }
+            else
+            {
+                _mpv.SeekAbsolute(sourceSec);
+            }
             await Task.Delay(120);
             _isSeekingCutSkip = false;
         }
@@ -1586,8 +1614,17 @@ namespace SoloEditor.UI
             if (_mpv != null)
             {
                 _isSeekingCutSkip = true;
+                string targetFile = (clip != null && !string.IsNullOrEmpty(clip.SourceFilePath)) ? clip.SourceFilePath : (_project != null && _project.Source != null ? _project.Source.FilePath : null);
+                if (!string.IsNullOrEmpty(targetFile) && !string.Equals(_currentLoadedMpvFile, targetFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    _mpv.LoadFile(targetFile, srcSec);
+                    _currentLoadedMpvFile = targetFile;
+                }
+                else
+                {
+                    _mpv.SeekAbsolute(srcSec);
+                }
                 if (clip != null && _chkPreviewEdits.IsChecked == true) _mpv.SetSpeed(clip.Speed);
-                _mpv.SeekAbsolute(srcSec);
                 await Task.Delay(120);
                 _isSeekingCutSkip = false;
             }
@@ -1781,41 +1818,136 @@ namespace SoloEditor.UI
         {
             if (_project == null || _project.Clips.Count == 0) return;
 
-            var selAudio = FindAudioClipById(_timeline.SelectedId);
-            if (selAudio != null)
+            var selIds = new List<string>(_timeline.SelectedIds);
+            if (selIds.Count == 0 && !string.IsNullOrEmpty(_timeline.SelectedId))
+                selIds.Add(_timeline.SelectedId);
+
+            int splitCount = 0;
+            PushUndoSnapshot();
+
+            if (selIds.Count > 0)
             {
-                PushUndoSnapshot();
-                string newAudioId = _project.SplitAudioClipAtTimelineTime(selAudio.AudioOrderIndex, _currentTimelineTime);
-                if (newAudioId == null)
+                foreach (var id in selIds)
                 {
-                    if (_undoStack.Count > 0) _undoStack.RemoveAt(_undoStack.Count - 1);
-                    UpdateUndoRedoButtons();
-                    _lblCutStatus.Text = "Place playhead inside audio clip (0.15s+ from edges) to split";
-                    _lblCutStatus.Foreground = DarkTheme.Warning;
-                    return;
+                    var aclip = FindAudioClipById(id);
+                    if (aclip != null)
+                    {
+                        string newAId = _project.SplitAudioClipAtTimelineTime(aclip.AudioOrderIndex, _currentTimelineTime);
+                        if (newAId != null) splitCount++;
+                        continue;
+                    }
+                    var vclip = FindClipById(id);
+                    if (vclip != null)
+                    {
+                        string newVId = _project.SplitClipAtTimelineTime(_currentTimelineTime);
+                        if (newVId != null)
+                        {
+                            _activePreviewClipId = newVId;
+                            splitCount++;
+                        }
+                        continue;
+                    }
+                    if (SplitOverlayLayerAtTimelineTime(id, _currentTimelineTime))
+                    {
+                        splitCount++;
+                    }
                 }
-                _timeline.SetSelectedLayer(newAudioId);
-                RefreshAllLists();
-                _lblCutStatus.Text = "Audio clip split! (Ctrl+Z to Undo)";
-                _lblCutStatus.Foreground = DarkTheme.Success;
-                return;
             }
 
-            PushUndoSnapshot();
-            string newRightId = _project.SplitClipAtTimelineTime(_currentTimelineTime);
-            if (newRightId == null)
+            if (splitCount == 0)
+            {
+                string newRightId = _project.SplitClipAtTimelineTime(_currentTimelineTime);
+                if (newRightId != null)
+                {
+                    _activePreviewClipId = newRightId;
+                    _timeline.SetSelectedLayer(newRightId);
+                    splitCount++;
+                }
+            }
+
+            if (splitCount == 0)
             {
                 if (_undoStack.Count > 0) _undoStack.RemoveAt(_undoStack.Count - 1);
                 UpdateUndoRedoButtons();
-                _lblCutStatus.Text = "Place playhead inside a clip (0.15s+ from edges) to split";
+                _lblCutStatus.Text = "Place playhead inside selected clip(s) to split";
                 _lblCutStatus.Foreground = DarkTheme.Warning;
                 return;
             }
-            _activePreviewClipId = newRightId;
-            _timeline.SetSelectedLayer(newRightId);
+
             RefreshAllLists();
-            _lblCutStatus.Text = string.Format("Split! Now {0} clips (Ctrl+Z to Undo)", _project.Clips.Count);
+            _lblCutStatus.Text = string.Format("Split {0} track strip(s) at playhead! (Ctrl+Z to Undo)", splitCount);
             _lblCutStatus.Foreground = DarkTheme.Success;
+        }
+
+        private bool SplitOverlayLayerAtTimelineTime(string id, double timelineSec)
+        {
+            if (_project == null) return false;
+            var txt = _project.Texts.FirstOrDefault(t => t.Id == id);
+            if (txt != null && timelineSec > txt.StartSec + 0.08 && timelineSec < txt.EndSec - 0.08)
+            {
+                double origEnd = txt.EndSec;
+                txt.EndSec = timelineSec;
+                var clone = new TextOverlay
+                {
+                    Text = txt.Text,
+                    FontFamily = txt.FontFamily,
+                    FontSize = txt.FontSize,
+                    ColorHex = txt.ColorHex,
+                    OutlineColorHex = txt.OutlineColorHex,
+                    OutlineSize = txt.OutlineSize,
+                    BgColorHex = txt.BgColorHex,
+                    BgOpacity = txt.BgOpacity,
+                    Bold = txt.Bold,
+                    Italic = txt.Italic,
+                    XNorm = txt.XNorm,
+                    YNorm = txt.YNorm,
+                    WidthNorm = txt.WidthNorm,
+                    HeightNorm = txt.HeightNorm,
+                    StartSec = timelineSec,
+                    EndSec = origEnd
+                };
+                _project.Texts.Add(clone);
+                return true;
+            }
+            var img = _project.Images.FirstOrDefault(i => i.Id == id);
+            if (img != null && timelineSec > img.StartSec + 0.08 && timelineSec < img.EndSec - 0.08)
+            {
+                double origEnd = img.EndSec;
+                img.EndSec = timelineSec;
+                var clone = new ImageOverlay
+                {
+                    FilePath = img.FilePath,
+                    FileName = img.FileName,
+                    XNorm = img.XNorm,
+                    YNorm = img.YNorm,
+                    WidthNorm = img.WidthNorm,
+                    HeightNorm = img.HeightNorm,
+                    StartSec = timelineSec,
+                    EndSec = origEnd,
+                    Opacity = img.Opacity
+                };
+                _project.Images.Add(clone);
+                return true;
+            }
+            var bl = _project.Blurs.FirstOrDefault(b => b.Id == id);
+            if (bl != null && timelineSec > bl.StartSec + 0.08 && timelineSec < bl.EndSec - 0.08)
+            {
+                double origEnd = bl.EndSec;
+                bl.EndSec = timelineSec;
+                var clone = new BlurBox
+                {
+                    XNorm = bl.XNorm,
+                    YNorm = bl.YNorm,
+                    WidthNorm = bl.WidthNorm,
+                    HeightNorm = bl.HeightNorm,
+                    StartSec = timelineSec,
+                    EndSec = origEnd,
+                    Strength = bl.Strength
+                };
+                _project.Blurs.Add(clone);
+                return true;
+            }
+            return false;
         }
 
         private void DuplicateClipById(string clipId)
@@ -2418,20 +2550,56 @@ namespace SoloEditor.UI
         private void DeleteSelectedLayer()
         {
             if (_project == null) return;
-            string sel = _timeline.SelectedId;
-            if (!string.IsNullOrEmpty(sel))
+            var selIds = new List<string>(_timeline.SelectedIds);
+            if (selIds.Count == 0 && !string.IsNullOrEmpty(_timeline.SelectedId))
+                selIds.Add(_timeline.SelectedId);
+
+            if (selIds.Count > 0)
             {
-                if (sel.StartsWith("CLIP_") && _tabs.SelectedIndex == 0)
+                PushUndoSnapshot();
+                int delCount = 0;
+                foreach (var id in selIds)
                 {
-                    DeleteClipById(sel);
+                    var aclip = FindAudioClipById(id);
+                    if (aclip != null)
+                    {
+                        if (_project.DeleteAudioClip(aclip.AudioOrderIndex, aclip.Id)) delCount++;
+                        continue;
+                    }
+                    if (FindClipById(id) != null)
+                    {
+                        if (_project.Clips.Count > 1)
+                        {
+                            if (_project.DeleteClip(id)) delCount++;
+                        }
+                        continue;
+                    }
+                    int remT = _project.Texts.RemoveAll(t => t.Id == id);
+                    int remI = _project.Images.RemoveAll(i => i.Id == id);
+                    int remB = _project.Blurs.RemoveAll(b => b.Id == id);
+                    int remM = _project.AudioMutes.RemoveAll(m => m.Id == id);
+                    if (remT + remI + remB + remM > 0) delCount++;
+                }
+
+                if (delCount > 0)
+                {
+                    _timeline.SelectedIds.Clear();
+                    if (_project.Clips.Count > 0) _timeline.SetSelectedLayer(_project.Clips[0].Id);
+                    RefreshAllLists();
+                    _lblCutStatus.Text = string.Format("Deleted {0} item(s)! (Ctrl+Z to Undo)", delCount);
+                    _lblCutStatus.Foreground = DarkTheme.Success;
                     return;
                 }
-                if (FindClipById(sel) == null)
+                else
                 {
-                    DeleteLayerById(sel);
+                    if (_undoStack.Count > 0) _undoStack.RemoveAt(_undoStack.Count - 1);
+                    UpdateUndoRedoButtons();
+                    _lblCutStatus.Text = "Cannot delete: need at least 1 video clip.";
+                    _lblCutStatus.Foreground = DarkTheme.Warning;
                     return;
                 }
             }
+
             if (_tabs.SelectedIndex == 1 && _lstTexts.SelectedIndex >= 0 && _lstTexts.SelectedIndex < _project.Texts.Count)
             {
                 PushUndoSnapshot();
@@ -2588,55 +2756,54 @@ namespace SoloEditor.UI
         private void DuplicateSelectedLayer()
         {
             if (_project == null) return;
-            string sel = _timeline.SelectedId;
-            if (string.IsNullOrEmpty(sel)) return;
+            var selIds = new List<string>(_timeline.SelectedIds);
+            if (selIds.Count == 0 && !string.IsNullOrEmpty(_timeline.SelectedId))
+                selIds.Add(_timeline.SelectedId);
 
-            var selClip = FindClipById(sel);
-            if (selClip != null)
-            {
-                DuplicateClipById(selClip.Id);
-                return;
-            }
+            if (selIds.Count == 0) return;
 
-            var selAudio = FindAudioClipById(sel);
-            if (selAudio != null)
+            PushUndoSnapshot();
+            int dupCount = 0;
+            var newSelected = new List<string>();
+
+            foreach (var sel in selIds)
             {
-                PushUndoSnapshot();
-                string aCloneId = _project.DuplicateAudioClip(selAudio.AudioOrderIndex, selAudio.Id);
-                if (aCloneId != null)
+                var selClip = FindClipById(sel);
+                if (selClip != null)
                 {
-                    _timeline.SetSelectedLayer(aCloneId);
-                    RefreshAllLists();
-                    _lblCutStatus.Text = "Audio clip duplicated!";
-                    _lblCutStatus.Foreground = DarkTheme.Success;
+                    string cloneId = _project.DuplicateClip(selClip.Id);
+                    if (cloneId != null) { dupCount++; newSelected.Add(cloneId); }
+                    continue;
                 }
-                return;
-            }
 
-            foreach (var t in _project.Texts)
-            {
-                if (t.Id == sel)
+                var selAudio = FindAudioClipById(sel);
+                if (selAudio != null)
                 {
-                    PushUndoSnapshot();
+                    string aCloneId = _project.DuplicateAudioClip(selAudio.AudioOrderIndex, selAudio.Id);
+                    if (aCloneId != null) { dupCount++; newSelected.Add(aCloneId); }
+                    continue;
+                }
+
+                var txt = _project.Texts.FirstOrDefault(t => t.Id == sel);
+                if (txt != null)
+                {
                     var copy = new TextOverlay
                     {
-                        Text = t.Text, FontFamily = t.FontFamily, FontSize = t.FontSize,
-                        ColorHex = t.ColorHex, OutlineColorHex = t.OutlineColorHex, OutlineSize = t.OutlineSize,
-                        BgColorHex = t.BgColorHex, BgOpacity = t.BgOpacity, Bold = t.Bold, Italic = t.Italic,
-                        XNorm = Math.Min(0.85, t.XNorm + 0.04), YNorm = Math.Min(0.85, t.YNorm + 0.04),
-                        WidthNorm = t.WidthNorm, HeightNorm = t.HeightNorm, StartSec = t.StartSec, EndSec = t.EndSec
+                        Text = txt.Text, FontFamily = txt.FontFamily, FontSize = txt.FontSize,
+                        ColorHex = txt.ColorHex, OutlineColorHex = txt.OutlineColorHex, OutlineSize = txt.OutlineSize,
+                        BgColorHex = txt.BgColorHex, BgOpacity = txt.BgOpacity, Bold = txt.Bold, Italic = txt.Italic,
+                        XNorm = Math.Min(0.85, txt.XNorm + 0.04), YNorm = Math.Min(0.85, txt.YNorm + 0.04),
+                        WidthNorm = txt.WidthNorm, HeightNorm = txt.HeightNorm, StartSec = txt.StartSec, EndSec = txt.EndSec
                     };
                     _project.Texts.Add(copy);
-                    OnOverlayItemSelected(copy.Id);
-                    RefreshAllLists();
-                    return;
+                    dupCount++;
+                    newSelected.Add(copy.Id);
+                    continue;
                 }
-            }
-            foreach (var im in _project.Images)
-            {
-                if (im.Id == sel)
+
+                var im = _project.Images.FirstOrDefault(i => i.Id == sel);
+                if (im != null)
                 {
-                    PushUndoSnapshot();
                     var copy = new ImageOverlay
                     {
                         FilePath = im.FilePath, FileName = im.FileName,
@@ -2645,28 +2812,40 @@ namespace SoloEditor.UI
                         StartSec = im.StartSec, EndSec = im.EndSec
                     };
                     _project.Images.Add(copy);
-                    OnOverlayItemSelected(copy.Id);
-                    RefreshAllLists();
-                    return;
+                    dupCount++;
+                    newSelected.Add(copy.Id);
+                    continue;
                 }
-            }
-            foreach (var bl in _project.Blurs)
-            {
-                if (bl.Id == sel)
+
+                var bl = _project.Blurs.FirstOrDefault(b => b.Id == sel);
+                if (bl != null)
                 {
-                    PushUndoSnapshot();
                     var copy = new BlurBox
                     {
                         XNorm = Math.Min(0.85, bl.XNorm + 0.04), YNorm = Math.Min(0.85, bl.YNorm + 0.04),
-                        WidthNorm = bl.WidthNorm, HeightNorm = bl.HeightNorm, Strength = bl.Strength,
-                        StartSec = bl.StartSec, EndSec = bl.EndSec
+                        WidthNorm = bl.WidthNorm, HeightNorm = bl.HeightNorm, StartSec = bl.StartSec, EndSec = bl.EndSec,
+                        Strength = bl.Strength
                     };
                     _project.Blurs.Add(copy);
-                    OnOverlayItemSelected(copy.Id);
-                    RefreshAllLists();
-                    return;
+                    dupCount++;
+                    newSelected.Add(copy.Id);
+                    continue;
                 }
             }
+
+            if (dupCount == 0)
+            {
+                if (_undoStack.Count > 0) _undoStack.RemoveAt(_undoStack.Count - 1);
+                UpdateUndoRedoButtons();
+                return;
+            }
+
+            _timeline.SelectedIds.Clear();
+            foreach (var nid in newSelected) _timeline.SelectedIds.Add(nid);
+            if (newSelected.Count > 0) _timeline.SetSelectedLayer(newSelected[0]);
+            RefreshAllLists();
+            _lblCutStatus.Text = string.Format("Duplicated {0} item(s)! (Ctrl+Z to Undo)", dupCount);
+            _lblCutStatus.Foreground = DarkTheme.Success;
         }
 
         private void DeleteLayerById(string id)
@@ -2755,7 +2934,7 @@ namespace SoloEditor.UI
                 ".mp4", ".mkv", ".avi", ".mov", ".webm", ".ts", ".flv", ".wmv", ".m4v", ".mp3", ".wav", ".flac", ".m4a"
             };
 
-            string firstMedia = null;
+            var droppedMedia = new List<string>();
             var droppedImages = new List<string>();
 
             foreach (var f in files)
@@ -2763,7 +2942,7 @@ namespace SoloEditor.UI
                 if (string.IsNullOrWhiteSpace(f) || !File.Exists(f)) continue;
                 string ext = Path.GetExtension(f);
                 if (imageExts.Contains(ext)) droppedImages.Add(f);
-                else if (mediaExts.Contains(ext) && firstMedia == null) firstMedia = f;
+                else if (mediaExts.Contains(ext)) droppedMedia.Add(f);
             }
 
             if (droppedImages.Count > 0 && _project != null)
@@ -2801,9 +2980,137 @@ namespace SoloEditor.UI
                 return;
             }
 
-            if (firstMedia != null)
+            if (droppedMedia.Count > 0)
             {
-                await LoadNewClipAsync(firstMedia);
+                int startIdx = 0;
+                if (_project == null || _project.Clips.Count == 0)
+                {
+                    await LoadNewClipAsync(droppedMedia[0]);
+                    startIdx = 1;
+                }
+                for (int i = startIdx; i < droppedMedia.Count; i++)
+                {
+                    await AppendVideoFileToProjectAsync(droppedMedia[i]);
+                }
+            }
+        }
+
+        private async Task AppendVideoFileToProjectAsync(string newVideoPath)
+        {
+            if (string.IsNullOrEmpty(newVideoPath) || !File.Exists(newVideoPath)) return;
+            if (_project == null)
+            {
+                await LoadNewClipAsync(newVideoPath);
+                return;
+            }
+
+            try
+            {
+                _lblCutStatus.Text = "Probing video: " + Path.GetFileName(newVideoPath) + "...";
+                _lblCutStatus.Foreground = DarkTheme.AccentLight;
+
+                MediaInfo info = await Task.Run(() => MediaProbeService.Probe(newVideoPath));
+                if (info == null || info.DurationSec <= 0.05)
+                {
+                    _lblCutStatus.Text = "Could not probe media duration.";
+                    _lblCutStatus.Foreground = DarkTheme.Warning;
+                    return;
+                }
+
+                PushUndoSnapshot();
+
+                double insertStart = _project.Clips.Count > 0 ? _project.Clips[_project.Clips.Count - 1].TimelineEnd : 0.0;
+                var newClip = new VideoClipItem
+                {
+                    SourceFilePath = newVideoPath,
+                    SourceStart = 0.0,
+                    SourceEnd = info.DurationSec,
+                    TimelineStart = insertStart,
+                    Speed = 1.0,
+                    ScalePercent = 100.0
+                };
+                _project.Clips.Add(newClip);
+
+                // Add to Project Bin Assets
+                string fn = Path.GetFileName(newVideoPath);
+                _project.BinAssets.Add(new ProjectBinAsset
+                {
+                    Name = fn,
+                    Kind = "Video",
+                    FilePath = newVideoPath,
+                    Details = string.Format("{0}x{1} • {2}", info.Width, info.Height, TimeFormat.FormatShort(info.DurationSec))
+                });
+
+                // Add audio clips to tracks
+                if (info.AudioTracks != null && info.AudioTracks.Count > 0)
+                {
+                    for (int ti = 0; ti < info.AudioTracks.Count; ti++)
+                    {
+                        var srcTr = info.AudioTracks[ti];
+                        while (_project.Source.AudioTracks.Count <= ti)
+                        {
+                            _project.Source.AudioTracks.Add(new AudioTrackInfo
+                            {
+                                AudioOrderIndex = _project.Source.AudioTracks.Count,
+                                Title = "Audio " + (_project.Source.AudioTracks.Count + 1),
+                                Included = true,
+                                Volume = 1.0,
+                                Clips = new List<AudioClipItem>()
+                            });
+                        }
+                        var destTr = _project.Source.AudioTracks[ti];
+                        if (destTr.Clips == null) destTr.Clips = new List<AudioClipItem>();
+                        var aclip = new AudioClipItem
+                        {
+                            AudioOrderIndex = destTr.AudioOrderIndex,
+                            SourceFilePath = newVideoPath,
+                            SourceStart = 0.0,
+                            SourceEnd = info.DurationSec,
+                            TimelineStart = insertStart,
+                            Speed = 1.0
+                        };
+                        destTr.Clips.Add(aclip);
+                    }
+                }
+
+                _project.RecalculateClipLayout();
+                _timeline.SetProject(_project);
+                _timeline.SetSelectedLayer(newClip.Id);
+                RefreshAllLists();
+                RefreshProjectBin();
+                PopulateAudioTracksUi();
+
+                // Extract waveform for this new clip in background
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        var peaks = await WaveformService.ExtractTrackPeaksAsync(newVideoPath, 0, 4000);
+                        if (peaks != null && peaks.Length > 0)
+                        {
+                            Dispatcher.Invoke(new Action(() =>
+                            {
+                                newClip.WaveformPeaks = peaks;
+                                if (_project.Source.AudioTracks.Count > 0 &&
+                                    _project.Source.AudioTracks[0].Clips != null &&
+                                    _project.Source.AudioTracks[0].Clips.Count > 0)
+                                {
+                                    var lastAc = _project.Source.AudioTracks[0].Clips.FirstOrDefault(c => c.SourceFilePath == newVideoPath);
+                                    if (lastAc != null) lastAc.WaveformPeaks = peaks;
+                                }
+                                if (_timeline != null) _timeline.Redraw();
+                            }));
+                        }
+                    }
+                    catch { }
+                });
+
+                _lblCutStatus.Text = string.Format("Added '{0}' to Timeline ({1} clips total)!", fn, _project.Clips.Count);
+                _lblCutStatus.Foreground = DarkTheme.Success;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Failed to add video file:\n" + ex.Message, "Add Video Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -2827,6 +3134,7 @@ namespace SoloEditor.UI
 
                 _lblHeaderInfo.Text = string.Format("{0}  ({1}×{2} @ {3:0.#}fps)",
                     Path.GetFileName(newPath), newInfo.Width, newInfo.Height, newInfo.Fps);
+                _lblHeaderInfo.ToolTip = _lblHeaderInfo.Text;
                 _lblSourceMetaCard.Text = string.Format("File: {0}\nResolution: {1}×{2} ({3:0.#} fps)\nVideo Bitrate: ~{4} kbps ({5})\nAudio Tracks: {6}",
                     Path.GetFileName(newPath), newInfo.Width, newInfo.Height, newInfo.Fps,
                     newInfo.VideoBitrateKbps, (newInfo.VideoCodec ?? "").ToUpperInvariant(), newInfo.AudioTracks.Count);
@@ -2837,6 +3145,7 @@ namespace SoloEditor.UI
                 if (_mpv != null)
                 {
                     _mpv.LoadFile(newPath, 0);
+                    _currentLoadedMpvFile = newPath;
                     _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
                 }
                 _lastMpvTime = 0;

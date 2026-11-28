@@ -15,6 +15,8 @@ namespace SoloEditor.Models
 
     public class TimelineSlice
     {
+        public string ClipId { get; set; }
+        public string SourceFilePath { get; set; }
         public double SourceStart { get; set; }
         public double SourceEnd { get; set; }
         public double Speed { get; set; }
@@ -28,6 +30,8 @@ namespace SoloEditor.Models
     public class VideoClipItem
     {
         public string Id { get; set; }
+        public string SourceFilePath { get; set; }
+        public float[] WaveformPeaks { get; set; }
         public double SourceStart { get; set; }
         public double SourceEnd { get; set; }
         public double Speed { get; set; }
@@ -53,7 +57,9 @@ namespace SoloEditor.Models
         {
             get
             {
-                return string.Format("Clip [{0}->{1} @ {2}] {3:0.##}x ({4})",
+                string fn = !string.IsNullOrEmpty(SourceFilePath) ? System.IO.Path.GetFileName(SourceFilePath) : "Clip";
+                return string.Format("{0} [{1}->{2} @ {3}] {4:0.##}x ({5})",
+                    fn,
                     TimeFormat.FormatShort(SourceStart),
                     TimeFormat.FormatShort(SourceEnd),
                     TimeFormat.FormatShort(TimelineStart),
@@ -66,6 +72,8 @@ namespace SoloEditor.Models
     public class AudioClipItem
     {
         public string Id { get; set; }
+        public string SourceFilePath { get; set; }
+        public float[] WaveformPeaks { get; set; }
         public int AudioOrderIndex { get; set; }
         public double SourceStart { get; set; }
         public double SourceEnd { get; set; }
@@ -591,6 +599,8 @@ namespace SoloEditor.Models
                     double splitT = timelineSec;
                     var right = new VideoClipItem
                     {
+                        SourceFilePath = c.SourceFilePath,
+                        WaveformPeaks = c.WaveformPeaks,
                         SourceStart = srcSplit,
                         SourceEnd = c.SourceEnd,
                         TimelineStart = splitT,
@@ -623,6 +633,8 @@ namespace SoloEditor.Models
                     var right = new AudioClipItem
                     {
                         AudioOrderIndex = tr.AudioOrderIndex,
+                        SourceFilePath = c.SourceFilePath,
+                        WaveformPeaks = c.WaveformPeaks,
                         SourceStart = srcSplit,
                         SourceEnd = c.SourceEnd,
                         TimelineStart = timelineSec,
@@ -674,6 +686,8 @@ namespace SoloEditor.Models
                 Clips[i].TimelineStart += shift;
             var clone = new VideoClipItem
             {
+                SourceFilePath = orig.SourceFilePath,
+                WaveformPeaks = orig.WaveformPeaks,
                 SourceStart = orig.SourceStart,
                 SourceEnd = orig.SourceEnd,
                 TimelineStart = insertAt,
@@ -700,6 +714,8 @@ namespace SoloEditor.Models
             var clone = new AudioClipItem
             {
                 AudioOrderIndex = tr.AudioOrderIndex,
+                SourceFilePath = orig.SourceFilePath,
+                WaveformPeaks = orig.WaveformPeaks,
                 SourceStart = orig.SourceStart,
                 SourceEnd = orig.SourceEnd,
                 TimelineStart = insertAt,
@@ -738,6 +754,8 @@ namespace SoloEditor.Models
                 if (c.SourceDuration <= 0.02) continue;
                 slices.Add(new TimelineSlice
                 {
+                    ClipId = c.Id,
+                    SourceFilePath = !string.IsNullOrEmpty(c.SourceFilePath) ? c.SourceFilePath : (Source != null ? Source.FilePath : null),
                     SourceStart = c.SourceStart,
                     SourceEnd = c.SourceEnd,
                     Speed = c.Speed,
@@ -756,6 +774,9 @@ namespace SoloEditor.Models
             if (Texts.Count > 0 || Images.Count > 0 || Blurs.Count > 0) return true;
             foreach (var c in Clips)
             {
+                if (!string.IsNullOrEmpty(c.SourceFilePath) && Source != null &&
+                    !string.Equals(c.SourceFilePath, Source.FilePath, StringComparison.OrdinalIgnoreCase))
+                    return true;
                 if (Math.Abs(c.Speed - 1.0) > 0.001 || Math.Abs(c.ScalePercent - 100.0) > 0.5) return true;
             }
             if (Clips.Count > 0 && Clips[0].TimelineStart > 0.04) return true;

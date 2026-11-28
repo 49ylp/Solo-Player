@@ -21,8 +21,16 @@ namespace SoloEditor.UI
         private EditorProject _project;
         private double _currentTimelineTime;
         private string _selectedId = "";
+        private readonly HashSet<string> _selectedIds = new HashSet<string>();
+        public HashSet<string> SelectedIds { get { return _selectedIds; } }
         private string _activeDrawer = ""; // "", "Scale", "Position", "Opacity", "Rotation"
         public bool ShowWaveforms { get; set; }
+
+        public bool IsSelected(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            return _selectedIds.Contains(id) || string.Equals(_selectedId, id, StringComparison.Ordinal);
+        }
 
         // Viewport Zoom & Pan (After Effects Style -> all the way down to individual frames)
         private double _zoomNorm = 0.0; // 0 = Fit All, 1 = Max Frame Zoom
@@ -258,7 +266,9 @@ namespace SoloEditor.UI
 
         public void SetSelectedLayer(string id)
         {
-            _selectedId = id;
+            _selectedId = id ?? "";
+            _selectedIds.Clear();
+            if (!string.IsNullOrEmpty(id)) _selectedIds.Add(id);
             Redraw();
         }
 
@@ -416,7 +426,7 @@ namespace SoloEditor.UI
         {
             if (_project == null) return null;
             foreach (var c in _project.Clips)
-                if (c.Id == _selectedId) return c;
+                if (IsSelected(c.Id)) return c;
             return null;
         }
 
@@ -580,7 +590,7 @@ namespace SoloEditor.UI
                 double cx1 = TimeToX(clip.TimelineStart);
                 double cx2 = TimeToX(clip.TimelineEnd);
                 double cw = Math.Max(6, cx2 - cx1 - 2);
-                bool isSel = (clip.Id == _selectedId);
+                bool isSel = IsSelected(clip.Id);
 
                 var clipBorder = new Border
                 {
@@ -598,9 +608,12 @@ namespace SoloEditor.UI
                 _tracksCanvas.Children.Add(clipBorder);
 
                 // Draw clipped audio waveform inside this clip block
-                if (ShowWaveforms && _project.Source.AudioTracks.Count > 0 && _project.Source.AudioTracks[0].WaveformPeaks != null)
+                float[] cPeaks = clip.WaveformPeaks;
+                if (cPeaks == null && _project.Source.AudioTracks.Count > 0)
+                    cPeaks = _project.Source.AudioTracks[0].WaveformPeaks;
+                if (ShowWaveforms && cPeaks != null && cPeaks.Length > 0)
                 {
-                    DrawClipWaveformSlice(_project.Source.AudioTracks[0].WaveformPeaks, clip,
+                    DrawClipWaveformSlice(cPeaks, clip,
                         yCursor + 5, RowHeight - 10, DarkTheme.AccentLight, 0.38);
                 }
 
@@ -671,7 +684,7 @@ namespace SoloEditor.UI
                             double ax1 = TimeToX(ac.TimelineStart);
                             double ax2 = TimeToX(ac.TimelineEnd);
                             double aw = Math.Max(6, ax2 - ax1 - 2);
-                            bool aSel = (_selectedId == ac.Id);
+                            bool aSel = IsSelected(ac.Id);
 
                             var aBar = new Border
                             {
@@ -688,9 +701,10 @@ namespace SoloEditor.UI
                             Canvas.SetTop(aBar, yCursor + 3);
                             _tracksCanvas.Children.Add(aBar);
 
-                            if (ShowWaveforms && tr.WaveformPeaks != null && tr.WaveformPeaks.Length > 0)
+                            float[] aPeaks = ac.WaveformPeaks ?? tr.WaveformPeaks;
+                            if (ShowWaveforms && aPeaks != null && aPeaks.Length > 0)
                             {
-                                DrawWaveformSegment(tr.WaveformPeaks, ac.SourceStart, ac.SourceEnd, ac.TimelineStart, ac.TimelineEnd, ac.Speed,
+                                DrawWaveformSegment(aPeaks, ac.SourceStart, ac.SourceEnd, ac.TimelineStart, ac.TimelineEnd, ac.Speed,
                                     yCursor + 5, AudioRowHeight - 10, waveColor, tr.Included ? 0.90 : 0.25, tr.Volume);
                             }
 
@@ -721,7 +735,7 @@ namespace SoloEditor.UI
             for (int i = 0; i < _layerRows.Count; i++)
             {
                 var layer = _layerRows[i];
-                bool isSel = (_selectedId == layer.Id);
+                bool isSel = IsSelected(layer.Id);
                 AddLeftRow(visualIdx, layer.Color, layer.Label,
                     string.Format("{0}-{1}", TimeFormat.FormatShort(layer.StartSec), TimeFormat.FormatShort(layer.EndSec)),
                     layer, isSel, false);
@@ -1400,12 +1414,38 @@ namespace SoloEditor.UI
             if (_project == null) return;
             Point p = e.GetPosition(_tracksCanvas);
             var fe = e.OriginalSource as FrameworkElement;
+            bool isCtrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
 
             if (fe != null && fe.Tag is VideoClipItem)
             {
                 var clip = (VideoClipItem)fe.Tag;
-                _selectedId = clip.Id;
-                if (LayerSelected != null) LayerSelected(clip.Id);
+                if (isCtrl)
+                {
+                    if (_selectedIds.Contains(clip.Id))
+                    {
+                        _selectedIds.Remove(clip.Id);
+                        _selectedId = _selectedIds.Count > 0 ? System.Linq.Enumerable.First(_selectedIds) : "";
+                    }
+                    else
+                    {
+                        _selectedIds.Add(clip.Id);
+                        _selectedId = clip.Id;
+                    }
+                }
+                else
+                {
+                    if (!_selectedIds.Contains(clip.Id))
+                    {
+                        _selectedIds.Clear();
+                        _selectedIds.Add(clip.Id);
+                        _selectedId = clip.Id;
+                    }
+                    else
+                    {
+                        _selectedId = clip.Id;
+                    }
+                }
+                if (LayerSelected != null) LayerSelected(_selectedId);
 
                 double cx1 = TimeToX(clip.TimelineStart);
                 double cx2 = TimeToX(clip.TimelineEnd);
@@ -1429,8 +1469,33 @@ namespace SoloEditor.UI
             if (fe != null && fe.Tag is AudioClipItem)
             {
                 var aclip = (AudioClipItem)fe.Tag;
-                _selectedId = aclip.Id;
-                if (LayerSelected != null) LayerSelected(aclip.Id);
+                if (isCtrl)
+                {
+                    if (_selectedIds.Contains(aclip.Id))
+                    {
+                        _selectedIds.Remove(aclip.Id);
+                        _selectedId = _selectedIds.Count > 0 ? System.Linq.Enumerable.First(_selectedIds) : "";
+                    }
+                    else
+                    {
+                        _selectedIds.Add(aclip.Id);
+                        _selectedId = aclip.Id;
+                    }
+                }
+                else
+                {
+                    if (!_selectedIds.Contains(aclip.Id))
+                    {
+                        _selectedIds.Clear();
+                        _selectedIds.Add(aclip.Id);
+                        _selectedId = aclip.Id;
+                    }
+                    else
+                    {
+                        _selectedId = aclip.Id;
+                    }
+                }
+                if (LayerSelected != null) LayerSelected(_selectedId);
 
                 double ax1 = TimeToX(aclip.TimelineStart);
                 double ax2 = TimeToX(aclip.TimelineEnd);
@@ -1454,8 +1519,33 @@ namespace SoloEditor.UI
             if (fe != null && fe.Tag is LayerRowRef)
             {
                 var lr = (LayerRowRef)fe.Tag;
-                _selectedId = lr.Id;
-                if (LayerSelected != null) LayerSelected(lr.Id);
+                if (isCtrl)
+                {
+                    if (_selectedIds.Contains(lr.Id))
+                    {
+                        _selectedIds.Remove(lr.Id);
+                        _selectedId = _selectedIds.Count > 0 ? System.Linq.Enumerable.First(_selectedIds) : "";
+                    }
+                    else
+                    {
+                        _selectedIds.Add(lr.Id);
+                        _selectedId = lr.Id;
+                    }
+                }
+                else
+                {
+                    if (!_selectedIds.Contains(lr.Id))
+                    {
+                        _selectedIds.Clear();
+                        _selectedIds.Add(lr.Id);
+                        _selectedId = lr.Id;
+                    }
+                    else
+                    {
+                        _selectedId = lr.Id;
+                    }
+                }
+                if (LayerSelected != null) LayerSelected(_selectedId);
 
                 double x1 = TimeToX(lr.StartSec);
                 double x2 = TimeToX(lr.EndSec);
@@ -1489,8 +1579,17 @@ namespace SoloEditor.UI
             if (fe != null && fe.Tag is VideoClipItem)
             {
                 var clip = (VideoClipItem)fe.Tag;
-                _selectedId = clip.Id;
-                if (LayerSelected != null) LayerSelected(clip.Id);
+                if (!_selectedIds.Contains(clip.Id))
+                {
+                    _selectedIds.Clear();
+                    _selectedIds.Add(clip.Id);
+                    _selectedId = clip.Id;
+                }
+                else
+                {
+                    _selectedId = clip.Id;
+                }
+                if (LayerSelected != null) LayerSelected(_selectedId);
                 Redraw();
                 ShowClipContextMenu(clip);
                 e.Handled = true;
@@ -1499,8 +1598,17 @@ namespace SoloEditor.UI
             if (fe != null && fe.Tag is AudioClipItem)
             {
                 var aclip = (AudioClipItem)fe.Tag;
-                _selectedId = aclip.Id;
-                if (LayerSelected != null) LayerSelected(aclip.Id);
+                if (!_selectedIds.Contains(aclip.Id))
+                {
+                    _selectedIds.Clear();
+                    _selectedIds.Add(aclip.Id);
+                    _selectedId = aclip.Id;
+                }
+                else
+                {
+                    _selectedId = aclip.Id;
+                }
+                if (LayerSelected != null) LayerSelected(_selectedId);
                 Redraw();
                 ShowAudioClipContextMenu(aclip);
                 e.Handled = true;
@@ -1509,8 +1617,17 @@ namespace SoloEditor.UI
             if (fe != null && fe.Tag is LayerRowRef)
             {
                 var lr = (LayerRowRef)fe.Tag;
-                _selectedId = lr.Id;
-                if (LayerSelected != null) LayerSelected(lr.Id);
+                if (!_selectedIds.Contains(lr.Id))
+                {
+                    _selectedIds.Clear();
+                    _selectedIds.Add(lr.Id);
+                    _selectedId = lr.Id;
+                }
+                else
+                {
+                    _selectedId = lr.Id;
+                }
+                if (LayerSelected != null) LayerSelected(_selectedId);
                 Redraw();
                 ShowLayerContextMenu(lr);
                 e.Handled = true;

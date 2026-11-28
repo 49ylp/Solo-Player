@@ -283,15 +283,43 @@ namespace SoloEditor.Services
                 outW = 720;
             }
 
+            var mediaInputMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(project.Source.FilePath))
+            {
+                mediaInputMap[project.Source.FilePath] = 0;
+            }
+
             var args = new StringBuilder();
             args.Append("-y -hide_banner -progress pipe:1 -nostats ");
             args.AppendFormat("-i \"{0}\" ", project.Source.FilePath);
+            int nextInputIdx = 1;
+
+            // Extra media files for multi-video clips and external audio tracks
+            foreach (var sl in slices)
+            {
+                if (!string.IsNullOrEmpty(sl.SourceFilePath) && File.Exists(sl.SourceFilePath) && !mediaInputMap.ContainsKey(sl.SourceFilePath))
+                {
+                    mediaInputMap[sl.SourceFilePath] = nextInputIdx++;
+                    args.AppendFormat("-i \"{0}\" ", sl.SourceFilePath);
+                }
+            }
+            foreach (var tr in project.Source.AudioTracks)
+            {
+                if (tr.Clips == null) continue;
+                foreach (var ac in tr.Clips)
+                {
+                    if (!string.IsNullOrEmpty(ac.SourceFilePath) && File.Exists(ac.SourceFilePath) && !mediaInputMap.ContainsKey(ac.SourceFilePath))
+                    {
+                        mediaInputMap[ac.SourceFilePath] = nextInputIdx++;
+                        args.AppendFormat("-i \"{0}\" ", ac.SourceFilePath);
+                    }
+                }
+            }
 
             // Add extra inputs for Images and rendered Text PNGs
             var imageInputIndices = new List<int>();
             var textInputIndices = new List<int>();
             var textSizes = new List<System.Windows.Size>();
-            int nextInputIdx = 1;
 
             if (!isAudioOnly)
             {
@@ -365,8 +393,12 @@ namespace SoloEditor.Services
                             vConcatIns.AppendFormat("[vseg_{0}]", vSegCount++);
                         }
 
+                        int vInIdx = 0;
+                        if (!string.IsNullOrEmpty(sl.SourceFilePath) && mediaInputMap.ContainsKey(sl.SourceFilePath))
+                            vInIdx = mediaInputMap[sl.SourceFilePath];
+
                         string ptsFactor = TimeFormat.Invariant(1.0 / sl.Speed);
-                        string zoomFilter = ",setsar=1";
+                        string zoomFilter = string.Format(",scale={0}:{1}:force_original_aspect_ratio=decrease,pad={0}:{1}:(ow-iw)/2:(oh-ih)/2,setsar=1", srcW, srcH);
                         if (sl.ScalePercent > 100.5)
                         {
                             double z = sl.ScalePercent / 100.0;
@@ -374,8 +406,8 @@ namespace SoloEditor.Services
                             int zh = MakeEven((int)Math.Round(srcH * z));
                             zoomFilter = string.Format(",scale={0}:{1}:flags=lanczos,crop={2}:{3},setsar=1", zw, zh, srcW, srcH);
                         }
-                        fc.AppendFormat("[0:v]trim=start={0}:end={1},setpts=(PTS-STARTPTS)*{2}{3}[vseg_{4}];",
-                            TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, zoomFilter, vSegCount);
+                        fc.AppendFormat("[{0}:v]trim=start={1}:end={2},setpts=(PTS-STARTPTS)*{3}{4}[vseg_{5}];",
+                            vInIdx, TimeFormat.Invariant(sl.SourceStart), TimeFormat.Invariant(sl.SourceEnd), ptsFactor, zoomFilter, vSegCount);
                         vConcatIns.AppendFormat("[vseg_{0}]", vSegCount++);
                         vCursor = sl.OutputEnd;
                     }
@@ -574,9 +606,13 @@ namespace SoloEditor.Services
                                     TimeFormat.Invariant(gapDur), t, aSegCount);
                                 aConcatIns.AppendFormat("[aseg_{0}_{1}]", t, aSegCount++);
                             }
+                            int aInIdx = 0;
+                            if (!string.IsNullOrEmpty(ac.SourceFilePath) && mediaInputMap.ContainsKey(ac.SourceFilePath))
+                                aInIdx = mediaInputMap[ac.SourceFilePath];
+                            string aStreamRef = (aInIdx == 0) ? string.Format("[0:a:{0}]", tr.AudioOrderIndex) : string.Format("[{0}:a:0]", aInIdx);
                             string atempo = BuildAtempoChain(ac.Speed);
-                            fc.AppendFormat("[0:a:{0}]atrim=start={1}:end={2},asetpts=PTS-STARTPTS{3},aformat=sample_rates=48000:channel_layouts=stereo[aseg_{4}_{5}];",
-                                tr.AudioOrderIndex,
+                            fc.AppendFormat("{0}atrim=start={1}:end={2},asetpts=PTS-STARTPTS{3},aformat=sample_rates=48000:channel_layouts=stereo[aseg_{4}_{5}];",
+                                aStreamRef,
                                 TimeFormat.Invariant(ac.SourceStart),
                                 TimeFormat.Invariant(ac.SourceEnd),
                                 atempo,
