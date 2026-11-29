@@ -21,6 +21,7 @@ namespace SoloEditor.UI
         private EditorProject _project;
         private double _currentTime;
         private Rect _videoRect;
+        private double _visibleFrom, _visibleUntil;
 
         public string SelectedItemId { get; set; }
         public event Action<string> ItemSelected;
@@ -86,8 +87,10 @@ namespace SoloEditor.UI
         public void SyncPosition(Point screenTopLeft, double width, double height)
         {
             if (width < 10 || height < 10) return;
+            bool resized = Math.Abs(Width - width) > 0.25 || Math.Abs(Height - height) > 0.25;
             Left = screenTopLeft.X;
             Top = screenTopLeft.Y;
+            if (!resized) return;
             Width = width;
             Height = height;
             RefreshOverlays(_project, _currentTime);
@@ -120,12 +123,20 @@ namespace SoloEditor.UI
             return new Rect(x, y, drawW, drawH);
         }
 
-        public void RefreshOverlays(EditorProject project, double currentTimeSec)
+        public void RefreshOverlays(EditorProject project, double currentTimeSec, bool timingOnly = false)
         {
-            _project = project;
             _currentTime = currentTimeSec;
+            if (timingOnly && project == _project && currentTimeSec >= _visibleFrom && currentTimeSec < _visibleUntil &&
+                !HasActiveAnimation(project, currentTimeSec)) return;
+            _project = project;
+            _visibleFrom = double.NegativeInfinity;
+            _visibleUntil = double.PositiveInfinity;
             _canvas.Children.Clear();
             if (_project == null) return;
+
+            foreach (var item in _project.Texts) SetVisibilityBounds(item.StartSec, item.EndSec);
+            foreach (var item in _project.Images) SetVisibilityBounds(item.StartSec, item.EndSec);
+            foreach (var item in _project.Blurs) SetVisibilityBounds(item.StartSec, item.EndSec);
 
             _videoRect = ComputeVideoDisplayRect();
             double vw = _videoRect.Width;
@@ -133,10 +144,17 @@ namespace SoloEditor.UI
             double vx = _videoRect.X;
             double vy = _videoRect.Y;
 
+            var order = _project.OrderedVisualLayers();
+            if (_project.HasCustomVisualOrder())
+                foreach (var clip in _project.Clips) SetVisibilityBounds(clip.TimelineStart, clip.TimelineEnd);
+            var playingVideo = _project.FindClipAtTimelineTime(currentTimeSec);
+            int videoIndex = playingVideo == null ? -1 : order.IndexOf("v:" + playingVideo.VideoTrack);
+            Func<string, int> overlayRank = id => order.Count - order.IndexOf(id);
+
             // 1. Blur Boxes
             foreach (var blur in _project.Blurs)
             {
-                if (currentTimeSec < blur.StartSec || currentTimeSec > blur.EndSec) continue;
+                if (currentTimeSec < blur.StartSec || currentTimeSec >= blur.EndSec) continue;
                 bool sel = (SelectedItemId == blur.Id);
 
                 double x = vx + blur.XNorm * vw;
@@ -148,7 +166,7 @@ namespace SoloEditor.UI
                 {
                     Width = w,
                     Height = h,
-                    Background = new SolidColorBrush(Color.FromArgb(145, 30, 35, 55)),
+                    Background = new SolidColorBrush(Color.FromArgb(145, 43, 43, 43)),
                     BorderBrush = sel ? DarkTheme.AccentLight : Brushes.White,
                     BorderThickness = new Thickness(sel ? 2 : 1),
                     Tag = blur,
@@ -167,13 +185,15 @@ namespace SoloEditor.UI
                 Canvas.SetTop(border, y);
                 _canvas.Children.Add(border);
 
-                if (sel) AddResizeHandle(x + w, y + h, blur);
+                ApplyLayerTransform(border, blur.Transform == null ? null : blur.Transform.At(currentTimeSec - blur.StartSec), vw, vh);
+                if (sel && (blur.Transform == null || !blur.Transform.HasEffect)) AddResizeHandle(x + w, y + h, blur);
             }
 
             // 2. Images
             foreach (var img in _project.Images)
             {
-                if (currentTimeSec < img.StartSec || currentTimeSec > img.EndSec) continue;
+                if (videoIndex >= 0 && order.IndexOf("i:" + img.Id) > videoIndex) continue;
+                if (currentTimeSec < img.StartSec || currentTimeSec >= img.EndSec) continue;
                 bool sel = (SelectedItemId == img.Id);
 
                 double x = vx + img.XNorm * vw;
@@ -210,13 +230,16 @@ namespace SoloEditor.UI
                 Canvas.SetTop(container, y);
                 _canvas.Children.Add(container);
 
-                if (sel) AddResizeHandle(x + w, y + h, img);
+                Panel.SetZIndex(container, overlayRank("i:" + img.Id));
+                ApplyLayerTransform(container, img.Transform == null ? null : img.Transform.At(currentTimeSec - img.StartSec), vw, vh);
+                if (sel && (img.Transform == null || !img.Transform.HasEffect)) AddResizeHandle(x + w, y + h, img);
             }
 
             // 3. Texts
             foreach (var txt in _project.Texts)
             {
-                if (currentTimeSec < txt.StartSec || currentTimeSec > txt.EndSec) continue;
+                if (videoIndex >= 0 && order.IndexOf("t:" + txt.Id) > videoIndex) continue;
+                if (currentTimeSec < txt.StartSec || currentTimeSec >= txt.EndSec) continue;
                 bool sel = (SelectedItemId == txt.Id);
 
                 double x = vx + txt.XNorm * vw;
@@ -272,7 +295,9 @@ namespace SoloEditor.UI
                 Canvas.SetTop(border, y);
                 _canvas.Children.Add(border);
 
-                if (sel) AddResizeHandle(x + w, y + h, txt);
+                Panel.SetZIndex(border, overlayRank("t:" + txt.Id));
+                ApplyLayerTransform(border, txt.Transform == null ? null : txt.Transform.At(currentTimeSec - txt.StartSec), vw, vh);
+                if (sel && (txt.Transform == null || !txt.Transform.HasEffect)) AddResizeHandle(x + w, y + h, txt);
             }
 
             // 4. Crop Overlay (dim outside crop + handles)
@@ -356,6 +381,37 @@ namespace SoloEditor.UI
         }
 
         private class ResizeTag { public object Target; }
+
+        private static bool HasActiveAnimation(EditorProject project, double time)
+        {
+            return project != null && (project.Images.Exists(i => i.Transform != null && i.Transform.IsAnimated && time >= i.StartSec && time < i.EndSec) ||
+                project.Texts.Exists(t => t.Transform != null && t.Transform.IsAnimated && time >= t.StartSec && time < t.EndSec) ||
+                project.Blurs.Exists(b => b.Transform != null && b.Transform.IsAnimated && time >= b.StartSec && time < b.EndSec));
+        }
+
+        private static void ApplyLayerTransform(FrameworkElement element, LayerTransform transform, double width, double height)
+        {
+            if (transform == null || !transform.HasEffect) return;
+            element.RenderTransformOrigin = new Point(transform.AnchorX, transform.AnchorY);
+            element.RenderTransform = new TransformGroup
+            {
+                Children = new TransformCollection
+                {
+                    new ScaleTransform(transform.UniformScale * transform.ScaleX, transform.UniformScale * transform.ScaleY),
+                    new RotateTransform(transform.Rotation),
+                    new TranslateTransform(transform.OffsetX * width, transform.OffsetY * height)
+                }
+            };
+            element.Opacity = transform.Opacity;
+        }
+
+        private void SetVisibilityBounds(double start, double end)
+        {
+            if (start <= _currentTime) _visibleFrom = Math.Max(_visibleFrom, start);
+            else _visibleUntil = Math.Min(_visibleUntil, start);
+            if (end <= _currentTime) _visibleFrom = Math.Max(_visibleFrom, end);
+            else _visibleUntil = Math.Min(_visibleUntil, end);
+        }
 
         private BitmapImage LoadBitmapCached(string path)
         {

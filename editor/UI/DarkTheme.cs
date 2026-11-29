@@ -1,7 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -11,36 +8,35 @@ using System.Windows.Shell;
 
 namespace SoloEditor.UI
 {
-    public enum EditorThemeMode
-    {
-        Violet,
-        Gray,
-        Black
-    }
-
     public static class DarkTheme
     {
-        public static EditorThemeMode CurrentTheme { get; private set; }
+        public static readonly SolidColorBrush BgWindow = BrushFrom("#141517");
+        public static readonly SolidColorBrush BgHeader = BrushFrom("#1B1C1F");
+        public static readonly SolidColorBrush BgPanel = BrushFrom("#212225");
+        public static readonly SolidColorBrush BgCard = BrushFrom("#27292C");
+        public static readonly SolidColorBrush BgInput = BrushFrom("#2D2F33");
+        public static readonly SolidColorBrush BgHover = BrushFrom("#3A3C40");
+        public static readonly SolidColorBrush BgTrackAlt = BrushFrom("#1D1E21");
+        public static readonly SolidColorBrush BorderBrush = BrushFrom("#34363A");
+        public static readonly SolidColorBrush BorderGlow = BrushFrom("#4B4E54");
+        public static readonly SolidColorBrush Accent = BrushFrom("#2866B3");
+        public static readonly SolidColorBrush AccentLight = BrushFrom("#9CCAFF");
+        public static readonly SolidColorBrush AccentDark = BrushFrom("#1D5298");
+        public static readonly SolidColorBrush TextPrimary = BrushFrom("#F3F4F6");
+        public static readonly SolidColorBrush TextMuted = BrushFrom("#B6BAC1");
+        public static readonly SolidColorBrush ClipFill = BrushFrom("#29394B");
+        public static readonly SolidColorBrush SelectedClipFill = BrushFrom("#304C68");
 
-        public static SolidColorBrush BgWindow = BrushFrom("#0D0F17");
-        public static SolidColorBrush BgHeader = BrushFrom("#090B11");
-        public static SolidColorBrush BgPanel = BrushFrom("#121521");
-        public static SolidColorBrush BgCard = BrushFrom("#171B2B");
-        public static SolidColorBrush BgInput = BrushFrom("#1D2235");
-        public static SolidColorBrush BgHover = BrushFrom("#282F4A");
-        public static SolidColorBrush BgTrackAlt = BrushFrom("#151927");
-        public static SolidColorBrush BorderBrush = BrushFrom("#23263A");
-        public static SolidColorBrush BorderGlow = BrushFrom("#3B3F61");
-        public static SolidColorBrush Accent = BrushFrom("#8B5CF6");
-        public static SolidColorBrush AccentLight = BrushFrom("#A78BFA");
-        public static SolidColorBrush AccentDark = BrushFrom("#6D28D9");
-        public static SolidColorBrush TextPrimary = BrushFrom("#F1F3F9");
-        public static SolidColorBrush TextMuted = BrushFrom("#94A3B8");
+        public static readonly SolidColorBrush VideoStroke = BrushFrom("#526C86");
+        public static readonly SolidColorBrush AudioFill = BrushFrom("#272C33");
+        public static readonly SolidColorBrush AudioSelectedFill = BrushFrom("#35465B");
+        public static readonly SolidColorBrush AudioStroke = BrushFrom("#444C57");
+        public static readonly SolidColorBrush AudioWave = BrushFrom("#88ADD5");
 
-        public static readonly SolidColorBrush CyanLayer = BrushFrom("#38BDF8");
-        public static readonly SolidColorBrush Danger = BrushFrom("#FB7185");
-        public static readonly SolidColorBrush Success = BrushFrom("#22C55E");
-        public static readonly SolidColorBrush Warning = BrushFrom("#F59E0B");
+        public static readonly SolidColorBrush CyanLayer = BrushFrom("#90AFCF");
+        public static readonly SolidColorBrush Danger = BrushFrom("#D3D5D9");
+        public static readonly SolidColorBrush Success = BrushFrom("#A8C8E9");
+        public static readonly SolidColorBrush Warning = BrushFrom("#D0D4DA");
 
         public static Color ColorFrom(string hex)
         {
@@ -54,100 +50,8 @@ namespace SoloEditor.UI
             return b;
         }
 
-        public static string GetThemeConfigPath()
+        public static void RegisterResources()
         {
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            return System.IO.Path.Combine(baseDir, "portable_config", "script-opts", "editor_theme.json");
-        }
-
-        public static EditorThemeMode LoadSavedTheme()
-        {
-            try
-            {
-                string path = GetThemeConfigPath();
-                if (File.Exists(path))
-                {
-                    string raw = File.ReadAllText(path);
-                    var dict = new JavaScriptSerializer().DeserializeObject(raw) as Dictionary<string, object>;
-                    if (dict != null && dict.ContainsKey("theme"))
-                    {
-                        string val = Convert.ToString(dict["theme"]);
-                        EditorThemeMode parsed;
-                        if (Enum.TryParse(val, true, out parsed)) return parsed;
-                    }
-                }
-            }
-            catch { }
-            return EditorThemeMode.Violet;
-        }
-
-        public static void SaveTheme(EditorThemeMode mode)
-        {
-            try
-            {
-                string path = GetThemeConfigPath();
-                string dir = System.IO.Path.GetDirectoryName(path);
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(path, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "theme", mode.ToString() } }));
-            }
-            catch { }
-        }
-
-        public static void ApplyStudioTheme(EditorThemeMode mode, bool save = true)
-        {
-            CurrentTheme = mode;
-            if (mode == EditorThemeMode.Violet)
-            {
-                BgWindow = BrushFrom("#0D0F17");
-                BgHeader = BrushFrom("#090B11");
-                BgPanel = BrushFrom("#121521");
-                BgCard = BrushFrom("#171B2B");
-                BgInput = BrushFrom("#1D2235");
-                BgHover = BrushFrom("#282F4A");
-                BgTrackAlt = BrushFrom("#151927");
-                BorderBrush = BrushFrom("#23263A");
-                BorderGlow = BrushFrom("#3B3F61");
-                Accent = BrushFrom("#8B5CF6");
-                AccentLight = BrushFrom("#A78BFA");
-                AccentDark = BrushFrom("#6D28D9");
-                TextPrimary = BrushFrom("#F1F3F9");
-                TextMuted = BrushFrom("#94A3B8");
-            }
-            else if (mode == EditorThemeMode.Gray)
-            {
-                BgWindow = BrushFrom("#18181B");
-                BgHeader = BrushFrom("#141417");
-                BgPanel = BrushFrom("#212126");
-                BgCard = BrushFrom("#28282E");
-                BgInput = BrushFrom("#32323A");
-                BgHover = BrushFrom("#3F3F49");
-                BgTrackAlt = BrushFrom("#24242A");
-                BorderBrush = BrushFrom("#363640");
-                BorderGlow = BrushFrom("#525260");
-                Accent = BrushFrom("#3B82F6");
-                AccentLight = BrushFrom("#60A5FA");
-                AccentDark = BrushFrom("#2563EB");
-                TextPrimary = BrushFrom("#F4F4F5");
-                TextMuted = BrushFrom("#A1A1AA");
-            }
-            else if (mode == EditorThemeMode.Black)
-            {
-                BgWindow = BrushFrom("#040406");
-                BgHeader = BrushFrom("#000000");
-                BgPanel = BrushFrom("#0A0A0E");
-                BgCard = BrushFrom("#111116");
-                BgInput = BrushFrom("#181820");
-                BgHover = BrushFrom("#242430");
-                BgTrackAlt = BrushFrom("#0D0D12");
-                BorderBrush = BrushFrom("#1E1E28");
-                BorderGlow = BrushFrom("#38384A");
-                Accent = BrushFrom("#8B5CF6");
-                AccentLight = BrushFrom("#C4B5FD");
-                AccentDark = BrushFrom("#6D28D9");
-                TextPrimary = BrushFrom("#FAFAFA");
-                TextMuted = BrushFrom("#8E8E9E");
-            }
-
             if (Application.Current != null)
             {
                 Application.Current.Resources["BgWindowBrush"] = BgWindow;
@@ -161,11 +65,11 @@ namespace SoloEditor.UI
                 Application.Current.Resources["BorderGlowBrush"] = BorderGlow;
                 Application.Current.Resources["AccentBrush"] = Accent;
                 Application.Current.Resources["AccentLightBrush"] = AccentLight;
+                Application.Current.Resources["AccentDarkBrush"] = AccentDark;
                 Application.Current.Resources["TextPrimaryBrush"] = TextPrimary;
                 Application.Current.Resources["TextMutedBrush"] = TextMuted;
             }
 
-            if (save) SaveTheme(mode);
         }
 
         public static void ApplyBorderlessChrome(Window win, double captionHeight = 40)
@@ -199,6 +103,8 @@ namespace SoloEditor.UI
                 Margin = new Thickness(3, 0, 0, 0)
             };
             btn.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+            System.Windows.Automation.AutomationProperties.SetName(btn,
+                isClose ? "Close" : symbol == "─" ? "Minimize" : "Maximize or restore");
             WindowChrome.SetIsHitTestVisibleInChrome(btn, true);
 
             var template = new ControlTemplate(typeof(Button));
@@ -214,7 +120,7 @@ namespace SoloEditor.UI
 
             var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
             if (isClose)
-                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, BrushFrom("#E81123")));
+                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, BrushFrom("#4C4E54")));
             else
                 hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("BgHoverBrush")));
             hoverTrigger.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
@@ -237,6 +143,7 @@ namespace SoloEditor.UI
             };
         }
 
+        public const string IconClose = "M3,4.5 L4.5,3 L8,6.5 L11.5,3 L13,4.5 L9.5,8 L13,11.5 L11.5,13 L8,9.5 L4.5,13 L3,11.5 L6.5,8 Z";
         public const string IconPlay = "M5,3 L14,8 L5,13 Z";
         public const string IconPause = "M4,3 L7,3 L7,13 L4,13 Z M9,3 L12,3 L12,13 L9,13 Z";
         public const string IconStepBack = "M3,3 L5,3 L5,13 L3,13 Z M13,3 L6,8 L13,13 Z";
@@ -293,7 +200,7 @@ namespace SoloEditor.UI
             }
             else if (danger)
             {
-                btn.Background = BrushFrom("#5B1626");
+                btn.Background = BrushFrom("#32343A");
                 btn.BorderBrush = Danger;
             }
             else
@@ -318,9 +225,9 @@ namespace SoloEditor.UI
 
             var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
             if (accent)
-                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("AccentLightBrush")));
+                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("AccentDarkBrush")));
             else if (danger)
-                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, BrushFrom("#7F1D32")));
+                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, BrushFrom("#454850")));
             else
                 hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("BgHoverBrush")));
 
@@ -340,73 +247,47 @@ namespace SoloEditor.UI
             return btn;
         }
 
-        public static Border MakeAePanelFrame(string panelTitle, UIElement content, UIElement headerRight = null)
+        public static Border MakeWorkspacePanel(string title, UIElement content, UIElement actions = null, bool fillActions = false)
         {
             var outer = new Border
             {
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Margin = new Thickness(3)
+                CornerRadius = new CornerRadius(10)
             };
             outer.SetResourceReference(Border.BackgroundProperty, "BgPanelBrush");
             outer.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
 
-            var grid = new Grid();
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-            var headerBar = new Border
+            var panel = new DockPanel { ClipToBounds = true };
+            var header = new Border
             {
+                MinHeight = 42,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                CornerRadius = new CornerRadius(9, 9, 0, 0),
-                Padding = new Thickness(12, 0, 10, 0)
+                Padding = new Thickness(12, 5, 8, 5)
             };
-            headerBar.SetResourceReference(Border.BackgroundProperty, "BgHeaderBrush");
-            headerBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
-
-            var dock = new DockPanel();
-            var titleText = new TextBlock
+            header.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
+            var headerContent = new DockPanel();
+            var titleLabel = MakeLabel(title, false, 13, true);
+            if (fillActions)
             {
-                Text = panelTitle,
-                FontSize = 11.5,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            titleText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-
-            var tabTag = new Border
-            {
-                BorderThickness = new Thickness(0, 0, 0, 2),
-                Padding = new Thickness(2, 4, 2, 4),
-                Child = titleText
-            };
-            tabTag.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
-
-            DockPanel.SetDock(tabTag, Dock.Left);
-            dock.Children.Add(tabTag);
-
-            if (headerRight != null)
-            {
-                DockPanel.SetDock(headerRight, Dock.Right);
-                var rightWrap = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                rightWrap.Children.Add(headerRight);
-                dock.Children.Add(rightWrap);
+                titleLabel.Margin = new Thickness(0, 0, 18, 0);
+                DockPanel.SetDock(titleLabel, Dock.Left);
+                headerContent.Children.Add(titleLabel);
+                headerContent.Children.Add(actions);
             }
-
-            headerBar.Child = dock;
-            Grid.SetRow(headerBar, 0);
-            grid.Children.Add(headerBar);
-
-            var body = content as FrameworkElement;
-            if (body != null) Grid.SetRow(body, 1);
-            grid.Children.Add(content);
-
-            outer.Child = grid;
+            else
+            {
+                if (actions != null)
+                {
+                    DockPanel.SetDock(actions, Dock.Right);
+                    headerContent.Children.Add(actions);
+                }
+                headerContent.Children.Add(titleLabel);
+            }
+            header.Child = headerContent;
+            DockPanel.SetDock(header, Dock.Top);
+            panel.Children.Add(header);
+            panel.Children.Add(content);
+            outer.Child = panel;
             return outer;
         }
 

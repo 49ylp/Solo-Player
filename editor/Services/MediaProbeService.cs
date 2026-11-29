@@ -22,6 +22,11 @@ namespace SoloEditor.Services
             "Mainconcept MP4 Sound Media Handler"
         };
 
+        public static bool IsGenericAudioHandler(string name)
+        {
+            return string.IsNullOrWhiteSpace(name) || GenericHandlers.Contains(name.Trim());
+        }
+
         public static string FindToolPath(string exeName)
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -39,7 +44,7 @@ namespace SoloEditor.Services
 
         public static MediaInfo Probe(string filePath)
         {
-            var info = new MediaInfo { FilePath = filePath };
+            var info = new MediaInfo { FilePath = filePath, HasVideo = false };
             if (File.Exists(filePath))
             {
                 info.FileSizeBytes = new FileInfo(filePath).Length;
@@ -188,6 +193,11 @@ namespace SoloEditor.Services
                             string key = metaMatch.Groups[1].Value.Trim().ToLowerInvariant();
                             string val = metaMatch.Groups[2].Value.Trim();
                             if (key == "title" && !string.IsNullOrEmpty(val))
+                            {
+                                currentAudio.Title = val;
+                            }
+                            else if ((key == "name" || key == "track_name" || key == "trackname") &&
+                                !string.IsNullOrEmpty(val) && string.IsNullOrWhiteSpace(currentAudio.Title))
                             {
                                 currentAudio.Title = val;
                             }

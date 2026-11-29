@@ -67,7 +67,7 @@ namespace SoloEditor.Services
 
         public static long EstimateOutputBytes(EditorProject project, ExportSettings export)
         {
-            double dur = project.ComputeTotalOutputDuration();
+            double dur = export.OutputDuration(project);
             if (dur <= 0) return 0;
 
             if (export.Format == "gif")
@@ -99,7 +99,7 @@ namespace SoloEditor.Services
 
         public static int ComputeTargetVideoBitrateKbps(EditorProject project, ExportSettings export)
         {
-            double dur = project.ComputeTotalOutputDuration();
+            double dur = export.OutputDuration(project);
             if (dur <= 0.1) dur = 1.0;
 
             if (export.VideoQualityMode == VideoQualityMode.TargetSizeMB)
@@ -132,6 +132,11 @@ namespace SoloEditor.Services
                     throw new InvalidOperationException("No kept video duration to export (check trim and cuts).");
 
                 double totalOutDur = slices[slices.Count - 1].OutputEnd;
+                double end = export.RenderEnd ?? totalOutDur;
+                if (export.RenderStart < 0 || end <= export.RenderStart ||
+                    double.IsNaN(end) || double.IsInfinity(end) || double.IsNaN(export.RenderStart))
+                    throw new InvalidOperationException("Select a render range with an end after its start.");
+                totalOutDur = Math.Max(totalOutDur, end);
                 bool isAudioOnly = (export.Format == "mp3" || export.Format == "m4a");
                 bool isLosslessCopy = !isAudioOnly && !project.RequiresReencode(export);
 
@@ -160,7 +165,7 @@ namespace SoloEditor.Services
             CancellationToken ct)
         {
             var kept = project.BuildTimelineSlices();
-            var tracks = project.Source.AudioTracks.Where(t => t.Included).ToList();
+            var tracks = project.OrderedAudioTracks().Where(t => t.Included).ToList();
             bool isMp4OrMov = (export.Format == "mp4" || export.Format == "mov");
 
             if (kept.Count == 1)
@@ -294,8 +299,12 @@ namespace SoloEditor.Services
             args.AppendFormat("-i \"{0}\" ", project.Source.FilePath);
             int nextInputIdx = 1;
 
+            bool orderedVisuals = ComposeAllVisuals(project);
+            bool compositeTransforms = orderedVisuals || project.Clips.Any(c => (c.Transform != null && c.Transform.HasEffect) ||
+                (c.ZoomKeys != null && c.ZoomKeys.Count > 0));
+
             // Extra media files for multi-video clips and external audio tracks
-            foreach (var sl in slices)
+            foreach (var sl in project.Clips)
             {
                 if (!string.IsNullOrEmpty(sl.SourceFilePath) && File.Exists(sl.SourceFilePath) && !mediaInputMap.ContainsKey(sl.SourceFilePath))
                 {
@@ -348,7 +357,7 @@ namespace SoloEditor.Services
                 {
                     var txt = project.Texts[ti];
                     string pngPath = Path.Combine(tempDir, string.Format("text_{0}.png", ti));
-                    var sz = TextRenderer.RenderToPng(txt, outW, outH, pngPath);
+                    var sz = TextRenderer.RenderToPng(txt, orderedVisuals ? srcW : outW, orderedVisuals ? srcH : outH, pngPath);
                     textSizes.Add(sz);
                     args.AppendFormat("-i \"{0}\" ", pngPath);
                     textInputIndices.Add(nextInputIdx++);
@@ -369,8 +378,13 @@ namespace SoloEditor.Services
                     if (slices[k].OutputStart - slices[k - 1].OutputEnd > 0.02) hasVideoGap = true;
                 }
 
-                if (slices.Count == 1 && !hasVideoGap && slices[0].SourceStart <= 0.01 &&
-                    slices[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
+                if (compositeTransforms)
+                {
+                    AppendTransformedVideo(fc, project, mediaInputMap, srcW, srcH, totalOutDur, imageInputIndices, textInputIndices, textSizes);
+                }
+                else if (slices.Count == 1 && !hasVideoGap && slices[0].SourceStart <= 0.01 &&
+                    string.Equals(slices[0].SourceFilePath, project.Source.FilePath, StringComparison.OrdinalIgnoreCase) &&
+                    Math.Abs(slices[0].SourceEnd - project.Source.DurationSec) < 0.05 &&
                     Math.Abs(slices[0].Speed - 1.0) < 0.001 && !anyClipCustomScale)
                 {
                     fc.Append("[0:v]setpts=PTS-STARTPTS[vcat];");
@@ -430,6 +444,12 @@ namespace SoloEditor.Services
                 {
                     var blur = project.Blurs[bi];
                     if (blur.EndSec <= blur.StartSec + 0.01) continue;
+
+                    if (blur.Transform != null && blur.Transform.HasEffect)
+                    {
+                        lastV = AppendTransformedBlur(fc, lastV, blur, bi, srcW, srcH);
+                        continue;
+                    }
 
                     int bx = Math.Max(0, Math.Min(srcW - 4, (int)Math.Round(blur.XNorm * srcW)));
                     int by = Math.Max(0, Math.Min(srcH - 4, (int)Math.Round(blur.YNorm * srcH)));
@@ -503,7 +523,7 @@ namespace SoloEditor.Services
                 }
 
                 // 4) Image Overlays (Timeline timestamps)
-                for (int ii = 0; ii < project.Images.Count; ii++)
+                for (int ii = 0; !orderedVisuals && ii < project.Images.Count; ii++)
                 {
                     int inIdx = imageInputIndices[ii];
                     if (inIdx < 0) continue;
@@ -524,19 +544,19 @@ namespace SoloEditor.Services
                     string vOut = "vimg_" + ii;
                     string enable = string.Format("between(t,{0},{1})", TimeFormat.Invariant(img.StartSec), TimeFormat.Invariant(img.EndSec));
 
-                    string alphaFilter = img.Opacity < 0.99
-                        ? string.Format(",colorchannelmixer=aa={0}", TimeFormat.Invariant(img.Opacity))
-                        : "";
-                    fc.AppendFormat("[{0}:v]format=rgba,scale={1}:{2}{3}[{4}];", inIdx, iw, ih, alphaFilter, imgPad);
+                    var transform = img.Transform == null ? new LayerTransform() : img.Transform.Copy();
+                    transform.Opacity *= img.Opacity;
+                    fc.AppendFormat("[{0}:v]null{1}[{2}];", inIdx, LayerTransformFilter.Shape(transform, iw, ih), imgPad);
 
                     bool isAnimGif = img.FilePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
                     string repeatOpts = isAnimGif ? "shortest=1:" : "repeatlast=1:";
-                    fc.AppendFormat("[{0}][{1}]overlay={2}:{3}:{4}enable='{5}'[{6}];", lastV, imgPad, ix, iy, repeatOpts, enable, vOut);
+                    fc.AppendFormat("[{0}][{1}]overlay={2}:{3}enable='{4}'[{5}];", lastV, imgPad,
+                        LayerTransformFilter.Placement(transform, iw, ih, outW, outH, ix, iy), repeatOpts, enable, vOut);
                     lastV = vOut;
                 }
 
                 // 5) Text Overlays (Timeline timestamps)
-                for (int ti = 0; ti < project.Texts.Count; ti++)
+                for (int ti = 0; !orderedVisuals && ti < project.Texts.Count; ti++)
                 {
                     int inIdx = textInputIndices[ti];
                     var txt = project.Texts[ti];
@@ -550,8 +570,28 @@ namespace SoloEditor.Services
                     string enable = string.Format("between(t,{0},{1})", TimeFormat.Invariant(txt.StartSec), TimeFormat.Invariant(txt.EndSec));
                     string vOut = "vtxt_" + ti;
 
-                    fc.AppendFormat("[{0}][{1}:v]overlay={2}:{3}:repeatlast=1:enable='{4}'[{5}];", lastV, inIdx, tx, ty, enable, vOut);
+                    if (txt.Transform != null && txt.Transform.HasEffect)
+                    {
+                        string textShape = "textshape_" + ti;
+                        int tw = (int)textSizes[ti].Width, th = (int)textSizes[ti].Height;
+                        fc.AppendFormat("[{0}:v]null{1}[{2}];", inIdx, LayerTransformFilter.Shape(txt.Transform, tw, th), textShape);
+                        fc.AppendFormat("[{0}][{1}]overlay={2}:repeatlast=1:enable='{3}'[{4}];", lastV, textShape,
+                            LayerTransformFilter.Placement(txt.Transform, tw, th, outW, outH, tx, ty), enable, vOut);
+                    }
+                    else
+                    {
+                        fc.AppendFormat("[{0}][{1}:v]overlay={2}:{3}:repeatlast=1:enable='{4}'[{5}];", lastV, inIdx, tx, ty, enable, vOut);
+                    }
                     lastV = vOut;
+                }
+
+                if (export.HasCustomRange(project))
+                {
+                    double rangeFps = export.TargetFps > 0 ? export.TargetFps : (project.Source.Fps > 1 ? project.Source.Fps : 30);
+                    fc.AppendFormat("[{0}]trim=start={1}:end={2},setpts=PTS-STARTPTS,fps={3}[vrange];",
+                        lastV, TimeFormat.Invariant(export.RenderStart), TimeFormat.Invariant(export.RenderEnd ?? totalOutDur),
+                        TimeFormat.Invariant(rangeFps));
+                    lastV = "vrange";
                 }
 
                 if (isGif)
@@ -565,7 +605,7 @@ namespace SoloEditor.Services
             }
 
             // --- AUDIO FILTERGRAPH ---
-            var tracks = isGif ? new List<AudioTrackInfo>() : project.Source.AudioTracks.Where(t => t.Included).ToList();
+            var tracks = isGif ? new List<AudioTrackInfo>() : project.OrderedAudioTracks().Where(t => t.Included).ToList();
             var audioPads = new List<string>();
 
             if (tracks.Count > 0)
@@ -576,7 +616,7 @@ namespace SoloEditor.Services
                 {
                     var tr = tracks[t];
                     var aClips = (tr.Clips != null) ? tr.Clips.Where(ac => ac.SourceDuration > 0.02).OrderBy(ac => ac.TimelineStart).ToList() : new List<AudioClipItem>();
-                    bool fullSingle = (aClips.Count == 1 && aClips[0].TimelineStart <= 0.02 &&
+                    bool fullSingle = (aClips.Count == 1 && aClips[0].GainFilter().Length == 0 && string.IsNullOrEmpty(aClips[0].SourceFilePath) && aClips[0].TimelineStart <= 0.02 &&
                         aClips[0].SourceStart <= 0.01 && aClips[0].SourceEnd >= project.Source.DurationSec - 0.05 &&
                         Math.Abs(aClips[0].Speed - 1.0) < 0.001 && Math.Abs(totalOutDur - project.Source.DurationSec) <= 0.05);
 
@@ -609,13 +649,14 @@ namespace SoloEditor.Services
                             int aInIdx = 0;
                             if (!string.IsNullOrEmpty(ac.SourceFilePath) && mediaInputMap.ContainsKey(ac.SourceFilePath))
                                 aInIdx = mediaInputMap[ac.SourceFilePath];
-                            string aStreamRef = (aInIdx == 0) ? string.Format("[0:a:{0}]", tr.AudioOrderIndex) : string.Format("[{0}:a:0]", aInIdx);
+                            int audioIndex = string.IsNullOrEmpty(ac.SourceFilePath) ? tr.AudioOrderIndex : ac.SourceAudioIndex;
+                            string aStreamRef = string.Format("[{0}:a:{1}]", aInIdx, audioIndex);
                             string atempo = BuildAtempoChain(ac.Speed);
                             fc.AppendFormat("{0}atrim=start={1}:end={2},asetpts=PTS-STARTPTS{3},aformat=sample_rates=48000:channel_layouts=stereo[aseg_{4}_{5}];",
                                 aStreamRef,
                                 TimeFormat.Invariant(ac.SourceStart),
                                 TimeFormat.Invariant(ac.SourceEnd),
-                                atempo,
+                                atempo + ac.GainFilter(),
                                 t, aSegCount);
                             aConcatIns.AppendFormat("[aseg_{0}_{1}]", t, aSegCount++);
                             aCursor = ac.TimelineEnd;
@@ -660,6 +701,10 @@ namespace SoloEditor.Services
                         double st = Math.Max(0, totalOutDur - project.Color.FadeOutSec);
                         aEffects.Add(string.Format("afade=t=out:st={0}:d={1}", TimeFormat.Invariant(st), TimeFormat.Invariant(project.Color.FadeOutSec)));
                     }
+
+                    if (export.HasCustomRange(project))
+                        aEffects.Add(string.Format("atrim=start={0}:end={1},asetpts=PTS-STARTPTS",
+                            TimeFormat.Invariant(export.RenderStart), TimeFormat.Invariant(export.RenderEnd ?? totalOutDur)));
 
                     string aOutPad = "aout_" + t;
                     if (aEffects.Count > 0)
@@ -765,7 +810,144 @@ namespace SoloEditor.Services
 
             args.AppendFormat("\"{0}\"", export.OutputPath);
 
-            await ExecuteFfmpegWithProgressAsync(ffmpeg, args.ToString(), totalOutDur, "Rendering & exporting...", progress, ct);
+            await ExecuteFfmpegWithProgressAsync(ffmpeg, args.ToString(), export.OutputDuration(project), "Rendering & exporting...", progress, ct);
+        }
+
+        private static bool ComposeAllVisuals(EditorProject project)
+        {
+            return project.HasCustomVisualOrder() ||
+                project.Images.Any(i => i.Transform != null && i.Transform.IsAnimated) ||
+                project.Texts.Any(t => t.Transform != null && t.Transform.IsAnimated);
+        }
+
+        private static string AppendTransformedBlur(StringBuilder graph, string input, BlurBox blur, int index, int width, int height)
+        {
+            var transform = blur.Transform;
+            double w = blur.WidthNorm * width;
+            double h = blur.HeightNorm * height;
+            double x = blur.XNorm * width + w * transform.AnchorX + transform.OffsetX * width;
+            double y = blur.YNorm * height + h * transform.AnchorY + transform.OffsetY * height;
+            double angle = LayerTransformFilter.Radians(transform);
+            string dx = "(X-(" + LayerTransformFilter.Number(x) + "))";
+            string dy = "(Y-(" + LayerTransformFilter.Number(y) + "))";
+            string sin = LayerTransformFilter.Number(Math.Sin(angle));
+            string cos = LayerTransformFilter.Number(Math.Cos(angle));
+            string alpha = string.Format("255*{0}*between({1}*{2}+{3}*{4},{5},{6})*between({3}*{2}-{1}*{4},{7},{8})",
+                LayerTransformFilter.Number(transform.Opacity), dx, cos, dy, sin,
+                LayerTransformFilter.Number(-w * transform.AnchorX * transform.UniformScale * transform.ScaleX),
+                LayerTransformFilter.Number(w * (1 - transform.AnchorX) * transform.UniformScale * transform.ScaleX),
+                LayerTransformFilter.Number(-h * transform.AnchorY * transform.UniformScale * transform.ScaleY),
+                LayerTransformFilter.Number(h * (1 - transform.AnchorY) * transform.UniformScale * transform.ScaleY));
+            if (transform.IsAnimated)
+                alpha = LayerTransformFilter.AnimatedBlurAlpha(transform, Math.Max(1, (int)w), Math.Max(1, (int)h), width, height,
+                    blur.XNorm * width, blur.YNorm * height, blur.StartSec);
+            string output = "blurtransform" + index;
+            graph.AppendFormat("[{0}]split=2[blurbase{1}][blurinput{1}];", input, index);
+            graph.AppendFormat("[blurinput{0}]trim=start={1}:end={2},boxblur={3}:1,format=yuva444p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='{4}'[blurmask{0}];",
+                index, LayerTransformFilter.Number(blur.StartSec), LayerTransformFilter.Number(blur.EndSec),
+                Math.Max(1, Math.Min(blur.Strength, Math.Min(width, height) / 4)), alpha);
+            graph.AppendFormat("[blurbase{0}][blurmask{0}]overlay=eof_action=pass:repeatlast=0[{1}];", index, output);
+            return output;
+        }
+
+        private static void AppendTransformedVideo(StringBuilder graph, EditorProject project,
+            Dictionary<string, int> inputs, int width, int height, double duration,
+            List<int> imageInputs, List<int> textInputs, List<System.Windows.Size> textSizes)
+        {
+            double fps = project.Source.Fps > 1 ? project.Source.Fps : 30;
+            graph.AppendFormat("color=c=black:s={0}x{1}:r={2}:d={3},setsar=1[comp0];", width, height,
+                LayerTransformFilter.Number(fps), LayerTransformFilter.Number(duration));
+            int index = 0;
+            foreach (string layer in project.OrderedVisualLayers().AsEnumerable().Reverse())
+            {
+                if (layer.StartsWith("v:", StringComparison.Ordinal))
+                {
+                    int group = int.Parse(layer.Substring(2), CultureInfo.InvariantCulture);
+                    foreach (var clip in project.Clips.Where(c => c.VideoTrack == group && c.SourceDuration > 0.001))
+                    {
+                        int input;
+                        if (!inputs.TryGetValue(clip.SourceFilePath ?? project.Source.FilePath, out input))
+                            throw new FileNotFoundException("A video layer could not be opened.", clip.SourceFilePath);
+                        var transform = clip.Transform == null ? new LayerTransform() : clip.Transform.Copy();
+                        string zoom = LayerTransformFilter.AnimatedZoom(clip, width, height, fps);
+                        bool animated = transform.IsAnimated;
+                        string shape;
+                        if (animated)
+                        {
+                            string time = "(" + LayerTransformFilter.Number(clip.SourceStart) + "+" + LayerTransformFilter.Number(clip.Speed) + "*T)";
+                            shape = LayerTransformFilter.AnimatedShape(transform, width, height, width, height,
+                                0, 0, time, clip.ScalePercent / 100);
+                        }
+                        else
+                        {
+                            transform.ScaleX *= clip.ScalePercent / 100;
+                            transform.ScaleY *= clip.ScalePercent / 100;
+                            shape = LayerTransformFilter.Shape(transform, width, height);
+                        }
+                        graph.AppendFormat("[{0}:v]trim=start={1}:end={2},setpts=(PTS-STARTPTS)/{3},{4}{5}{6},setpts=PTS-STARTPTS+{7}/TB[shape{8}];",
+                            input, LayerTransformFilter.Number(clip.SourceStart), LayerTransformFilter.Number(clip.SourceEnd),
+                            LayerTransformFilter.Number(clip.Speed), LayerTransformFilter.Fit(width, height), zoom,
+                            shape, LayerTransformFilter.Number(clip.TimelineStart), index);
+                        AppendOrderedOverlay(graph, transform, width, height, width, height, 0, 0,
+                            clip.TimelineStart, clip.TimelineEnd, false, index++, animated);
+                    }
+                }
+                else if (ComposeAllVisuals(project))
+                {
+                    if (layer.StartsWith("i:", StringComparison.Ordinal))
+                    {
+                        int i = project.Images.FindIndex(item => item.Id == layer.Substring(2));
+                        var img = project.Images[i];
+                        if (imageInputs[i] < 0 || img.EndSec <= img.StartSec) continue;
+                        int w = Math.Max(2, (int)Math.Round(img.WidthNorm * width));
+                        int h = Math.Max(2, (int)Math.Round(img.HeightNorm * height));
+                        var t = img.Transform == null ? new LayerTransform() : img.Transform.Copy();
+                        AppendStillLayer(graph, imageInputs[i], t, w, h, width, height, img.XNorm * width,
+                            img.YNorm * height, img.StartSec, img.EndSec, img.Opacity, fps, index++,
+                            img.FilePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase));
+                    }
+                    else
+                    {
+                        int i = project.Texts.FindIndex(item => item.Id == layer.Substring(2));
+                        var txt = project.Texts[i];
+                        if (txt.EndSec <= txt.StartSec) continue;
+                        int w = (int)textSizes[i].Width, h = (int)textSizes[i].Height;
+                        var t = txt.Transform ?? new LayerTransform();
+                        AppendStillLayer(graph, textInputs[i], t, w, h, width, height, txt.XNorm * width,
+                            txt.YNorm * height, txt.StartSec, txt.EndSec, 1, fps, index++, false);
+                    }
+                }
+            }
+            graph.AppendFormat("[comp{0}]format=yuv420p[vcat];", index);
+        }
+
+        private static void AppendStillLayer(StringBuilder graph, int input, LayerTransform t, int w, int h,
+            int width, int height, double x, double y, double start, double end, double opacity, double fps, int index, bool animatedMedia)
+        {
+            if (t.IsAnimated)
+            {
+                string shape = LayerTransformFilter.AnimatedShape(t, w, h, width, height, x, y, "T", 1, opacity);
+                string repeat = animatedMedia ? "" : "loop=loop=-1:size=1:start=0,";
+                graph.AppendFormat("[{0}:v]{1}setpts=N/{2}/TB,trim=duration={3}{4},setpts=PTS+{5}/TB[shape{6}];",
+                    input, repeat, LayerTransformFilter.Number(fps), LayerTransformFilter.Number(end - start),
+                    shape, LayerTransformFilter.Number(start), index);
+                AppendOrderedOverlay(graph, t, w, h, width, height, x, y, start, end, true, index, true);
+            }
+            else
+            {
+                t.Opacity *= opacity;
+                graph.AppendFormat("[{0}:v]null{1}[shape{2}];", input, LayerTransformFilter.Shape(t, w, h), index);
+                AppendOrderedOverlay(graph, t, w, h, width, height, x, y, start, end, true, index);
+            }
+        }
+
+        private static void AppendOrderedOverlay(StringBuilder graph, LayerTransform transform, int w, int h,
+            int frameW, int frameH, double x, double y, double start, double end, bool repeat, int index, bool fullFrame = false)
+        {
+            graph.AppendFormat("[comp{0}][shape{0}]overlay={1}:{2}:enable='gte(t,{3})*lt(t,{4})'[comp{5}];",
+                index, fullFrame ? "x=0:y=0" : LayerTransformFilter.Placement(transform, w, h, frameW, frameH, x, y),
+                repeat ? "repeatlast=1" : "eof_action=pass:repeatlast=0",
+                LayerTransformFilter.Number(start), LayerTransformFilter.Number(end), index + 1);
         }
 
         private static void AppendAudioTrackMetadata(StringBuilder args, List<AudioTrackInfo> tracks)

@@ -1,3 +1,5 @@
+param([string]$OutputPath)
+
 $ErrorActionPreference = "Stop"
 
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -6,7 +8,7 @@ $fxDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
 
 $editorDir = $PSScriptRoot
 $rootDir = Split-Path -Parent $editorDir
-$outExe = Join-Path $rootDir "SoloEditor.exe"
+$outExe = if ($OutputPath) { [System.IO.Path]::GetFullPath($OutputPath) } else { Join-Path $rootDir "SoloEditor.exe" }
 $iconPath = Join-Path $rootDir "installer\icon.ico"
 
 $sources = Get-ChildItem -Path $editorDir -Filter "*.cs" -Recurse | ForEach-Object { "`"$($_.FullName)`"" }

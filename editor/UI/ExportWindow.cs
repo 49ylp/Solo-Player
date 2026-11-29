@@ -51,7 +51,7 @@ namespace SoloEditor.UI
         {
             _project = project;
             _availableEncoders = availableEncoders ?? new List<string> { "libx264", "libx265" };
-            _settings = new ExportSettings();
+            _settings = new ExportSettings { RenderStart = project.GetRenderStart(), RenderEnd = project.GetRenderEnd() };
 
             string origExt = Path.GetExtension(project.Source.FilePath).TrimStart('.').ToLowerInvariant();
             if (origExt == "mp4" || origExt == "mkv" || origExt == "mov" || origExt == "webm")
@@ -74,9 +74,9 @@ namespace SoloEditor.UI
 
             Title = "Export Video — Solo Editor";
             Width = 560;
-            Height = 695;
+            Height = 690;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            DarkTheme.ApplyBorderlessChrome(this, 36);
+            DarkTheme.ApplyBorderlessChrome(this, 50);
             ResizeMode = ResizeMode.NoResize;
 
             BuildUi();
@@ -93,8 +93,9 @@ namespace SoloEditor.UI
                 Background = DarkTheme.BgWindow
             };
             var frameGrid = new Grid();
-            frameGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
+            frameGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(50) });
             frameGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            frameGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             // Custom Solo Player Top Bar
             var topBar = new Border
@@ -105,26 +106,22 @@ namespace SoloEditor.UI
                 Padding = new Thickness(12, 0, 6, 0)
             };
             var topDock = new DockPanel();
-            var titleLbl = DarkTheme.MakeLabel("Export Video & Quality Control", false, 12, true);
-            DockPanel.SetDock(titleLbl, Dock.Left);
-            topDock.Children.Add(titleLbl);
+            var titleLbl = DarkTheme.MakeLabel("Export video", false, 16, true);
 
             var closeWin = DarkTheme.MakeWindowChromeButton("✕", true);
             closeWin.Click += (s, e) => Close();
             DockPanel.SetDock(closeWin, Dock.Right);
             topDock.Children.Add(closeWin);
+            topDock.Children.Add(titleLbl);
             topBar.Child = topDock;
             Grid.SetRow(topBar, 0);
             frameGrid.Children.Add(topBar);
 
-            var root = new StackPanel { Margin = new Thickness(14) };
-            Grid.SetRow(root, 1);
-            frameGrid.Children.Add(root);
+            var root = new StackPanel { Margin = new Thickness(14, 14, 14, 0) };
+            var scroll = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            Grid.SetRow(scroll, 1);
+            frameGrid.Children.Add(scroll);
             outerBorder.Child = frameGrid;
-
-            var sub = DarkTheme.MakeLabel("Full control over format, video/audio bitrate, tracks & track names", true, 11);
-            sub.Margin = new Thickness(0, 0, 0, 10);
-            root.Children.Add(sub);
 
             // 1. Format & Output Path
             var fileGrid = new Grid();
@@ -161,7 +158,7 @@ namespace SoloEditor.UI
 
             // 2. Video Quality & Bitrate
             var vidPanel = new StackPanel();
-            vidPanel.Children.Add(DarkTheme.MakeLabel("Video Bitrate & Quality Control", false, 13, true));
+            vidPanel.Children.Add(DarkTheme.MakeLabel("Video", false, 13, true));
 
             var modeRow = new Grid { Margin = new Thickness(0, 8, 0, 6) };
             modeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
@@ -332,7 +329,7 @@ namespace SoloEditor.UI
 
             // 3. Audio Tracks & Bitrate
             var audPanel = new StackPanel();
-            audPanel.Children.Add(DarkTheme.MakeLabel("Audio Tracks & Bitrate Control", false, 13, true));
+            audPanel.Children.Add(DarkTheme.MakeLabel("Audio", false, 13, true));
 
             var audGrid = new Grid { Margin = new Thickness(0, 8, 0, 0) };
             audGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
@@ -379,11 +376,28 @@ namespace SoloEditor.UI
 
             root.Children.Add(DarkTheme.MakeCard(audPanel));
 
-            // 4. Estimate & Progress
+            var footer = new Border
+            {
+                Background = DarkTheme.BgHeader,
+                BorderBrush = DarkTheme.BorderBrush,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(14, 8, 14, 12)
+            };
+            var exportControls = new StackPanel();
+            footer.Child = exportControls;
+            Grid.SetRow(footer, 2);
+            frameGrid.Children.Add(footer);
+
+            var range = DarkTheme.MakeLabel("Render range  " + TimeFormat.FormatFull(_settings.RenderStart) + " – " +
+                TimeFormat.FormatFull(_settings.RenderEnd ?? _project.ComputeTotalOutputDuration()), true, 11);
+            range.Margin = new Thickness(2, 0, 2, 3);
+            exportControls.Children.Add(range);
+
+            // Estimate and progress
             _lblEstimate = DarkTheme.MakeLabel("", false, 12, true);
             _lblEstimate.Foreground = DarkTheme.AccentLight;
             _lblEstimate.Margin = new Thickness(2, 2, 2, 8);
-            root.Children.Add(_lblEstimate);
+            exportControls.Children.Add(_lblEstimate);
 
             _progressBar = new ProgressBar
             {
@@ -394,11 +408,11 @@ namespace SoloEditor.UI
                 Foreground = DarkTheme.Accent,
                 Margin = new Thickness(0, 0, 0, 6)
             };
-            root.Children.Add(_progressBar);
+            exportControls.Children.Add(_progressBar);
 
             _lblStatus = DarkTheme.MakeLabel("Ready to export.", true, 11);
             _lblStatus.Margin = new Thickness(0, 0, 0, 12);
-            root.Children.Add(_lblStatus);
+            exportControls.Children.Add(_lblStatus);
 
             var btnBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             _btnOpenFolder = DarkTheme.MakeButton("Open Folder");
@@ -425,7 +439,7 @@ namespace SoloEditor.UI
             btnBar.Children.Add(_btnOpenFolder);
             btnBar.Children.Add(_btnCancel);
             btnBar.Children.Add(_btnStart);
-            root.Children.Add(btnBar);
+            exportControls.Children.Add(btnBar);
 
             Content = outerBorder;
         }
@@ -515,7 +529,7 @@ namespace SoloEditor.UI
         private void UpdateEstimate()
         {
             if (_lblEstimate == null) return;
-            double dur = _project.ComputeTotalOutputDuration();
+            double dur = _settings.OutputDuration(_project);
             long estBytes = FfmpegExporter.EstimateOutputBytes(_project, _settings);
             double estMb = estBytes / (1024.0 * 1024.0);
             int activeTracks = _project.Source.AudioTracks.Count(t => t.Included);

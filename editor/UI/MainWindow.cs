@@ -18,7 +18,7 @@ using WfPanel = System.Windows.Forms.Panel;
 
 namespace SoloEditor.UI
 {
-    public class MainWindow : Window
+    public partial class MainWindow : Window
     {
         private string _inputFilePath;
         private readonly double _initialStartSec;
@@ -48,11 +48,12 @@ namespace SoloEditor.UI
         private Slider _sldClipScale;
         private TextBlock _lblClipScale;
         private bool _updatingClipUi;
+        private bool _syncingInspector;
 
         // Undo / Redo & NLE playback tracking
         private readonly List<string> _undoStack = new List<string>();
         private readonly List<string> _redoStack = new List<string>();
-        private Button _btnUndo, _btnRedo, _btnTlUndo, _btnTlRedo;
+        private Button _btnUndo, _btnRedo;
         private bool _isRestoringSnapshot;
         private string _pendingEditSnapshot;
         private double _currentTimelineTime;
@@ -93,19 +94,57 @@ namespace SoloEditor.UI
         private TextBox _txtMuteStart, _txtMuteEnd;
         private ListBox _lstMutes;
 
+        private const int ClipsTab = 2;
+        private const int TextTab = 3;
+        private const int ImagesTab = 4;
+        private const int EffectsTab = 5;
+        private enum ToolsPlacement { Docked, InPreview, Hidden }
+        private ToolsPlacement _toolsPlacement;
+        private Grid _workspaceGrid;
+        private Grid _previewGrid;
+        private Border _toolsPane;
+        private Button _toolsLayoutButton;
+        private double _toolsWidth = 326;
+
         private TabControl _tabs;
         private RowDefinition _timelineRowDef;
         private Button _btnSave;
         private Button _btnExport;
         private bool _isSaving;
         private double _lastMpvTime;
-        private bool _isSeekingCutSkip;
+        private DateTime _ignorePreviewUntil;
+        private readonly System.Windows.Threading.DispatcherTimer _overlayResizeTimer;
+        private readonly System.Windows.Threading.DispatcherTimer _layerPreviewTimer;
+        private double _latestPreviewTime;
+        private int _previewUpdatePending;
         private string _currentLoadedMpvFile;
+        private readonly SemaphoreSlim _mediaImports = new SemaphoreSlim(1);
 
         public MainWindow(string filePath, double startSec)
         {
             _inputFilePath = filePath;
             _initialStartSec = startSec;
+            _overlayResizeTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(34)
+            };
+            _overlayResizeTimer.Tick += (s, e) =>
+            {
+                _overlayResizeTimer.Stop();
+                UpdateOverlayPosition();
+            };
+
+            _layerPreviewTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(65)
+            };
+            _layerPreviewTimer.Tick += (s, e) =>
+            {
+                _layerPreviewTimer.Stop();
+                ApplyPreviewVideo(true);
+                ApplyPreviewAudio();
+                RefreshOverlayNow();
+            };
 
             Title = "Solo Editor";
             Width = 1360;
@@ -113,7 +152,7 @@ namespace SoloEditor.UI
             MinWidth = 1040;
             MinHeight = 680;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            DarkTheme.ApplyBorderlessChrome(this, 40);
+            DarkTheme.ApplyBorderlessChrome(this, 58);
             AllowDrop = true;
 
             DragOver += (s, e) =>
@@ -132,12 +171,13 @@ namespace SoloEditor.UI
                     if (files != null && files.Length > 0)
                     {
                         e.Handled = true;
-                        await HandleDroppedFilesAsync(files, null);
+                        double? dropTime = _timeline.GetDropTime(e.GetPosition(_timeline));
+                        await HandleDroppedFilesAsync(files, null, true, dropTime);
                     }
                 }
             };
 
-            BuildAfterEffectsWorkspace();
+            BuildWorkspace();
 
             Loaded += async (s, e) => await InitializeAsync();
             LocationChanged += (s, e) => SyncOverlayPosition();
@@ -162,386 +202,349 @@ namespace SoloEditor.UI
             };
             Closing += (s, e) =>
             {
+                _overlayResizeTimer.Stop();
+                _layerPreviewTimer.Stop();
                 if (_overlayWindow != null) { try { _overlayWindow.Close(); } catch { } }
                 if (_mpv != null) { try { _mpv.Dispose(); } catch { } }
             };
             PreviewKeyDown += OnMainKeyDown;
         }
 
-        private Button MakeTopToolBtn(string label, string tooltip, bool accent = false, bool danger = false, string iconData = null)
+        private Button AddTool(Panel parent, string label, string tooltip, RoutedEventHandler action,
+            string icon = null, bool primary = false)
         {
-            var b = DarkTheme.MakeButton(label, accent, danger, iconData);
-            b.ToolTip = tooltip;
-            b.Margin = new Thickness(0, 0, 5, 0);
-            b.Padding = new Thickness(9, 4, 9, 4);
-            b.FontSize = 11;
-            WindowChrome.SetIsHitTestVisibleInChrome(b, true);
-            return b;
+            var button = DarkTheme.MakeButton(label, primary, false, icon);
+            button.ToolTip = tooltip;
+            System.Windows.Automation.AutomationProperties.SetName(button, tooltip);
+            button.Margin = new Thickness(0, 0, 6, 0);
+            button.MinHeight = 30;
+            button.Click += action;
+            parent.Children.Add(button);
+            return button;
         }
 
-        private void BuildAfterEffectsWorkspace()
+        private void BuildWorkspace()
         {
-            _outerWindowBorder = new Border
-            {
-                BorderThickness = new Thickness(1)
-            };
+            _outerWindowBorder = new Border { BorderThickness = new Thickness(1) };
             _outerWindowBorder.SetResourceReference(Border.BackgroundProperty, "BgWindowBrush");
             _outerWindowBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
 
-            var root = new Grid();
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) }); // Custom Solo Player Top Bar + AE Toolbar
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 200 }); // 3-column AE workspace
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });  // Horizontal GridSplitter (drag to resize timeline height)
-            _timelineRowDef = new RowDefinition { Height = new GridLength(250), MinHeight = 140 };
-            root.RowDefinitions.Add(_timelineRowDef); // AE Multi-Layer Timeline
+            var root = new Grid { UseLayoutRounding = true };
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(58) });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 260 });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(8) });
+            _timelineRowDef = new RowDefinition { Height = new GridLength(260), MinHeight = 176 };
+            root.RowDefinitions.Add(_timelineRowDef);
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
+            root.SizeChanged += (s, e) => _timelineRowDef.MaxHeight = Math.Max(176, e.NewSize.Height - 360);
 
-            // --- 1. CUSTOM BORDERLESS TOP BAR (SOLO PLAYER STYLE + AE TOOLS) ---
-            var topBar = new Border
-            {
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(10, 0, 6, 0)
-            };
-            topBar.SetResourceReference(Border.BackgroundProperty, "BgHeaderBrush");
-            topBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
-            var topGrid = new Grid();
-            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            root.Children.Add(BuildHeader());
 
-            // Left: Brand + Composition Name (bounded, ellipsis to prevent any overlap)
-            var brandStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), MaxWidth = 270 };
-            var logoPill = new Border
-            {
-                CornerRadius = new CornerRadius(5),
-                Width = 22,
-                Height = 22,
-                Margin = new Thickness(0, 0, 8, 0),
-                Child = new TextBlock
-                {
-                    Text = "▶",
-                    Foreground = Brushes.White,
-                    FontSize = 10,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
-            };
-            logoPill.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
-            var appName = DarkTheme.MakeLabel("Solo Editor", false, 12.5, true);
-            appName.Margin = new Thickness(0, 0, 8, 0);
-            _lblHeaderInfo = DarkTheme.MakeLabel("Loading...", true, 11);
-            _lblHeaderInfo.MaxWidth = 160;
-            _lblHeaderInfo.TextTrimming = TextTrimming.CharacterEllipsis;
-            brandStack.Children.Add(logoPill);
-            brandStack.Children.Add(appName);
-            brandStack.Children.Add(_lblHeaderInfo);
-            Grid.SetColumn(brandStack, 0);
-            topGrid.Children.Add(brandStack);
+            _workspaceGrid = new Grid { Margin = new Thickness(14, 12, 14, 0) };
+            _workspaceGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 510 });
+            _workspaceGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            _workspaceGrid.ColumnDefinitions.Add(new ColumnDefinition());
 
-            // Right: Theme Selector + Shortcuts + Reset + Save + Export + Window Controls
-            var rightWinStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            _previewGrid = new Grid();
+            _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 510 });
+            _previewGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            _previewGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            _previewGrid.Children.Add(BuildCenterCompositionPanel());
+            AddWorkspaceSplitter(_previewGrid, 1, false);
 
-            var cmbTheme = DarkTheme.MakeComboBox();
-            cmbTheme.ToolTip = "Switch Studio Theme (Violet / Slate Gray / Pure Black)";
-            cmbTheme.Width = 86;
-            cmbTheme.Margin = new Thickness(0, 0, 6, 0);
-            cmbTheme.Items.Add("Violet");
-            cmbTheme.Items.Add("Gray");
-            cmbTheme.Items.Add("Black");
-            cmbTheme.SelectedIndex = (int)DarkTheme.CurrentTheme;
-            WindowChrome.SetIsHitTestVisibleInChrome(cmbTheme, true);
-            cmbTheme.SelectionChanged += (s, e) =>
-            {
-                if (cmbTheme.SelectedIndex >= 0)
-                {
-                    DarkTheme.ApplyStudioTheme((EditorThemeMode)cmbTheme.SelectedIndex, true);
-                    if (_timeline != null) _timeline.Redraw();
-                }
-            };
+            var previewActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _chkPreviewEdits = DarkTheme.MakeCheckBox("Preview edits", true);
+            _chkPreviewEdits.ToolTip = "Preview cuts, speed and video transforms";
+            _chkPreviewEdits.Margin = new Thickness(0, 0, 10, 0);
+            _chkPreviewEdits.Checked += (s, e) => ApplyPreviewVideo();
+            _chkPreviewEdits.Unchecked += (s, e) => ApplyPreviewVideo();
+            previewActions.Children.Add(_chkPreviewEdits);
+            _toolsLayoutButton = AddTool(previewActions, "Tools ▾", "Tools layout", (s, e) => OpenToolsLayoutMenu());
+            _toolsLayoutButton.Margin = new Thickness(0);
+            _toolsLayoutButton.MinHeight = 28;
+            _workspaceGrid.Children.Add(DarkTheme.MakeWorkspacePanel("Preview", _previewGrid, previewActions));
+            AddWorkspaceSplitter(_workspaceGrid, 1, false);
 
-            var btnKeys = MakeTopToolBtn("?", "After Effects Shortcuts");
-            btnKeys.Padding = new Thickness(8, 4, 8, 4);
-            btnKeys.Click += (s, e) => ShowShortcutsHelp();
-
-            var btnReset = MakeTopToolBtn("Reset", "Reset all edits", false, false, DarkTheme.IconReset);
-            btnReset.Click += (s, e) => ResetAllEdits();
-
-            _btnSave = MakeTopToolBtn("Save", "Save edits directly onto original clip (Ctrl+S)", false, false, DarkTheme.IconSave);
-            _btnSave.Background = DarkTheme.BrushFrom("#173429");
-            _btnSave.BorderBrush = DarkTheme.Success;
-            _btnSave.Click += async (s, e) => await SaveDirectInPlaceAsync();
-
-            _btnExport = MakeTopToolBtn("Export...", "Choose format, video/audio bitrate & save new file (Ctrl+M)", true, false, DarkTheme.IconExport);
-            _btnExport.Margin = new Thickness(0, 0, 10, 0);
-            _btnExport.Padding = new Thickness(12, 4, 12, 4);
-            _btnExport.Click += (s, e) => OpenExportDialog();
-
-            var btnMin = DarkTheme.MakeWindowChromeButton("─");
-            btnMin.Click += (s, e) => WindowState = WindowState.Minimized;
-            _btnMaxRestore = DarkTheme.MakeWindowChromeButton("▢");
-            _btnMaxRestore.Click += (s, e) =>
-            {
-                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-            };
-            var btnClose = DarkTheme.MakeWindowChromeButton("✕", true);
-            btnClose.Click += (s, e) => Close();
-
-            rightWinStack.Children.Add(cmbTheme);
-            rightWinStack.Children.Add(btnKeys);
-            rightWinStack.Children.Add(btnReset);
-            rightWinStack.Children.Add(_btnSave);
-            rightWinStack.Children.Add(_btnExport);
-            rightWinStack.Children.Add(btnMin);
-            rightWinStack.Children.Add(_btnMaxRestore);
-            rightWinStack.Children.Add(btnClose);
-            Grid.SetColumn(rightWinStack, 2);
-            topGrid.Children.Add(rightWinStack);
-
-            // Center: CapCut / AE Quick Tools Bar (bounded safely in Column 1 with clip/scroll)
-            var toolStrip = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-            _btnUndo = MakeTopToolBtn("", "Undo (Ctrl+Z)", false, false, DarkTheme.IconUndo);
-            _btnUndo.Click += (s, e) => Undo();
-            _btnRedo = MakeTopToolBtn("", "Redo (Ctrl+Y / Ctrl+Shift+Z)", false, false, DarkTheme.IconRedo);
-            _btnRedo.Margin = new Thickness(0, 0, 8, 0);
-            _btnRedo.Click += (s, e) => Redo();
-
-            var tTrimS = MakeTopToolBtn("In [", "Trim clip start to playhead (Shortcut: B)");
-            tTrimS.Click += (s, e) => TrimClipStartAtPlayhead();
-            var tSplit = MakeTopToolBtn("Split", "Split clip at playhead into two clips (C or Ctrl+Shift+D)", false, false, DarkTheme.IconCut);
-            tSplit.Click += (s, e) => SplitClipAtPlayhead();
-            var tDup = MakeTopToolBtn("Duplicate", "Duplicate selected clip or layer (Ctrl+D)");
-            tDup.Click += (s, e) => DuplicateSelectedLayer();
-            var tDel = MakeTopToolBtn("Delete", "Delete selected clip or layer (Delete)", false, true);
-            tDel.Click += (s, e) => DeleteSelectedLayer();
-            var tTrimE = MakeTopToolBtn("] Out", "Trim clip end to playhead (Shortcut: N)");
-            tTrimE.Margin = new Thickness(0, 0, 10, 0);
-            tTrimE.Click += (s, e) => TrimClipEndAtPlayhead();
-
-            var tText = MakeTopToolBtn("Text", "Add Text overlay (Ctrl+T)", false, false, DarkTheme.IconText);
-            tText.Click += (s, e) => { _tabs.SelectedIndex = 1; AddNewTextOverlay(); };
-            var tImg = MakeTopToolBtn("Image", "Add Image overlay (Ctrl+I)", false, false, DarkTheme.IconImage);
-            tImg.Click += (s, e) => { _tabs.SelectedIndex = 2; AddNewImageOverlay(); };
-            var tBlur = MakeTopToolBtn("Blur", "Add Blur box", false, false, DarkTheme.IconBlur);
-            tBlur.Click += (s, e) => { _tabs.SelectedIndex = 3; AddNewBlurBox(); };
-            var tCrop = MakeTopToolBtn("Crop", "Toggle visual crop frame", false, false, DarkTheme.IconCrop);
-            tCrop.Click += (s, e) => { _tabs.SelectedIndex = 3; _chkCropEnable.IsChecked = !(_chkCropEnable.IsChecked == true); };
-
-            toolStrip.Children.Add(_btnUndo);
-            toolStrip.Children.Add(_btnRedo);
-            toolStrip.Children.Add(tTrimS);
-            toolStrip.Children.Add(tSplit);
-            toolStrip.Children.Add(tDup);
-            toolStrip.Children.Add(tDel);
-            toolStrip.Children.Add(tTrimE);
-            toolStrip.Children.Add(tText);
-            toolStrip.Children.Add(tImg);
-            toolStrip.Children.Add(tBlur);
-            toolStrip.Children.Add(tCrop);
-
-            var toolScroll = new ScrollViewer
-            {
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Focusable = false,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Content = toolStrip
-            };
-            Grid.SetColumn(toolScroll, 1);
-            topGrid.Children.Add(toolScroll);
-
-            topBar.Child = topGrid;
-            Grid.SetRow(topBar, 0);
-            root.Children.Add(topBar);
-
-            // --- 2. UPPER 3-COLUMN AFTER EFFECTS WORKSPACE ---
-            var upperGrid = new Grid { Margin = new Thickness(2) };
-            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270), MinWidth = 210 });
-            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
-            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 360 });
-            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
-            upperGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(335), MinWidth = 260 });
-
-            // Left AE Panel: Project Bin & Audio Mixer (AE Style Tabs)
-            var leftContent = BuildLeftProjectAudioPanel();
-            var leftFrame = DarkTheme.MakeAePanelFrame("Project", leftContent);
-            Grid.SetColumn(leftFrame, 0);
-            upperGrid.Children.Add(leftFrame);
-
-            var vSplit1 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.SizeWE };
-            vSplit1.SetResourceReference(Control.BackgroundProperty, "BgWindowBrush");
-            Grid.SetColumn(vSplit1, 1);
-            upperGrid.Children.Add(vSplit1);
-
-            // Center AE Panel: Composition Viewer
-            var compContent = BuildCenterCompositionPanel();
-            _chkPreviewEdits = DarkTheme.MakeCheckBox("Preview Cuts & Speed", true);
-            _chkPreviewEdits.FontSize = 10.5;
-            var compFrame = DarkTheme.MakeAePanelFrame("Composition", compContent, _chkPreviewEdits);
-            Grid.SetColumn(compFrame, 2);
-            upperGrid.Children.Add(compFrame);
-
-            var vSplit2 = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.SizeWE };
-            vSplit2.SetResourceReference(Control.BackgroundProperty, "BgWindowBrush");
-            Grid.SetColumn(vSplit2, 3);
-            upperGrid.Children.Add(vSplit2);
-
-            // Right AE Panel: Effects & Controls Inspector
-            _tabs = new TabControl
-            {
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(4)
-            };
-            _tabs.SetResourceReference(Control.BackgroundProperty, "BgPanelBrush");
+            _tabs = new TabControl { BorderThickness = new Thickness(0), Padding = new Thickness(0) };
+            _tabs.SetResourceReference(StyleProperty, "ToolTabsStyle");
+            BuildMediaAndAudioTabs();
             _tabs.Items.Add(BuildCutSpeedTab());
             _tabs.Items.Add(BuildTextTab());
             _tabs.Items.Add(BuildImageTab());
             _tabs.Items.Add(BuildEffectsTab());
-            var rightFrame = DarkTheme.MakeAePanelFrame("Effects & Controls", _tabs);
-            Grid.SetColumn(rightFrame, 4);
-            upperGrid.Children.Add(rightFrame);
+            _tabs.Items.Add(BuildLayerPropertiesTab());
+            _tabs.SelectionChanged += (s, e) => { if (e.Source == _tabs) RefreshLayerProperties(); };
+            _tabs.SelectedIndex = ClipsTab;
+            var paneActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var hideTools = AddTool(paneActions, "", "Hide tools", (s, e) => SetToolsPlacement(ToolsPlacement.Hidden), DarkTheme.IconClose);
+            hideTools.Padding = new Thickness(6, 4, 6, 4);
+            hideTools.Margin = new Thickness(0);
+            hideTools.MinHeight = 24;
+            _toolsPane = DarkTheme.MakeWorkspacePanel("Tools", _tabs, paneActions);
+            Grid.SetColumn(_toolsPane, 2);
+            SetToolsPlacement(ToolsPlacement.Docked);
+            Grid.SetRow(_workspaceGrid, 1);
+            root.Children.Add(_workspaceGrid);
 
-            Grid.SetRow(upperGrid, 1);
-            root.Children.Add(upperGrid);
+            AddWorkspaceSplitter(root, 2, true);
+            var timelinePanel = BuildTimelinePanel();
+            timelinePanel.Margin = new Thickness(14, 0, 14, 0);
+            Grid.SetRow(timelinePanel, 3);
+            root.Children.Add(timelinePanel);
 
-            // Horizontal Splitter
-            var hSplit = new GridSplitter { Height = 6, VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.SizeNS };
-            hSplit.SetResourceReference(Control.BackgroundProperty, "BgWindowBrush");
-            Grid.SetRow(hSplit, 2);
-            root.Children.Add(hSplit);
-
-            // --- 3. BOTTOM FULL-WIDTH AFTER EFFECTS / CAPCUT TIMELINE ---
-            _timeline = new TimelineControl();
-            _timeline.SeekRequested += t => SeekTimelineTo(t);
-            _timeline.BeforeEditMutation += () => PushUndoSnapshot();
-            _timeline.LayerSelected += id => OnOverlayItemSelected(id);
-            _timeline.LayersModified += () => { RefreshAllLists(); };
-            _timeline.AudioMixChanged += () => { if (_mpv != null && _project != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks); };
-            _timeline.QuickActionRequested += cmd => HandleTimelineQuickAction(cmd);
-
-            var tlHeaderTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _lblCutStatus = DarkTheme.MakeLabel("Click clip • C = Split • Ctrl+Z = Undo • Drag edges to trim", true, 10.5);
-            _lblCutStatus.Margin = new Thickness(0, 0, 10, 0);
-
-            _btnTlUndo = DarkTheme.MakeButton("", false, false, DarkTheme.IconUndo);
-            _btnTlUndo.ToolTip = "Undo (Ctrl+Z)";
-            _btnTlUndo.Padding = new Thickness(6, 2, 6, 2);
-            _btnTlUndo.Margin = new Thickness(0, 0, 3, 0);
-            _btnTlUndo.Click += (s, e) => Undo();
-
-            _btnTlRedo = DarkTheme.MakeButton("", false, false, DarkTheme.IconRedo);
-            _btnTlRedo.ToolTip = "Redo (Ctrl+Y)";
-            _btnTlRedo.Padding = new Thickness(6, 2, 6, 2);
-            _btnTlRedo.Margin = new Thickness(0, 0, 6, 0);
-            _btnTlRedo.Click += (s, e) => Redo();
-
-            var tlTrimS = DarkTheme.MakeButton("In [", false, false);
-            tlTrimS.ToolTip = "Trim clip start to playhead (B)";
-            tlTrimS.Padding = new Thickness(7, 2, 7, 2);
-            tlTrimS.FontSize = 10.5;
-            tlTrimS.Margin = new Thickness(0, 0, 4, 0);
-            tlTrimS.Click += (s, e) => TrimClipStartAtPlayhead();
-
-            var tlSplit = DarkTheme.MakeButton("Split", false, false, DarkTheme.IconCut);
-            tlSplit.ToolTip = "Split clip at playhead (C or Ctrl+Shift+D)";
-            tlSplit.Padding = new Thickness(7, 2, 7, 2);
-            tlSplit.FontSize = 10.5;
-            tlSplit.Margin = new Thickness(0, 0, 4, 0);
-            tlSplit.Click += (s, e) => SplitClipAtPlayhead();
-
-            var tlDup = DarkTheme.MakeButton("Duplicate", false, false);
-            tlDup.ToolTip = "Duplicate selected clip or layer (Ctrl+D)";
-            tlDup.Padding = new Thickness(7, 2, 7, 2);
-            tlDup.FontSize = 10.5;
-            tlDup.Margin = new Thickness(0, 0, 4, 0);
-            tlDup.Click += (s, e) => DuplicateSelectedLayer();
-
-            var tlDel = DarkTheme.MakeButton("Delete", false, true);
-            tlDel.ToolTip = "Delete selected clip or layer (Delete)";
-            tlDel.Padding = new Thickness(7, 2, 7, 2);
-            tlDel.FontSize = 10.5;
-            tlDel.Margin = new Thickness(0, 0, 4, 0);
-            tlDel.Click += (s, e) => DeleteSelectedLayer();
-
-            var tlTrimE = DarkTheme.MakeButton("] Out", false, false);
-            tlTrimE.ToolTip = "Trim clip end to playhead (N)";
-            tlTrimE.Padding = new Thickness(7, 2, 7, 2);
-            tlTrimE.FontSize = 10.5;
-            tlTrimE.Margin = new Thickness(0, 0, 8, 0);
-            tlTrimE.Click += (s, e) => TrimClipEndAtPlayhead();
-
-            var tlWave = DarkTheme.MakeButton("Waveforms", false, false);
-            tlWave.ToolTip = "Toggle Audio Waveforms in Timeline";
-            tlWave.Padding = new Thickness(7, 2, 7, 2);
-            tlWave.FontSize = 10.5;
-            tlWave.Margin = new Thickness(0, 0, 4, 0);
-            tlWave.Click += (s, e) => { _timeline.ShowWaveforms = !_timeline.ShowWaveforms; _timeline.Redraw(); };
-
-            var tlExpand = DarkTheme.MakeButton("⇕ Tall", false, false);
-            tlExpand.ToolTip = "Expand / Collapse Timeline Height (or drag top divider)";
-            tlExpand.Padding = new Thickness(7, 2, 7, 2);
-            tlExpand.FontSize = 10.5;
-            tlExpand.Click += (s, e) =>
-            {
-                if (_timelineRowDef == null) return;
-                bool isTall = _timelineRowDef.Height.Value > 330;
-                _timelineRowDef.Height = new GridLength(isTall ? 250 : 420);
-                tlExpand.Content = isTall ? "⇕ Tall" : "⇕ Normal";
-                if (_timeline != null) _timeline.Redraw();
-            };
-
-            tlHeaderTools.Children.Add(_lblCutStatus);
-            tlHeaderTools.Children.Add(_btnTlUndo);
-            tlHeaderTools.Children.Add(_btnTlRedo);
-            tlHeaderTools.Children.Add(tlTrimS);
-            tlHeaderTools.Children.Add(tlSplit);
-            tlHeaderTools.Children.Add(tlDup);
-            tlHeaderTools.Children.Add(tlDel);
-            tlHeaderTools.Children.Add(tlTrimE);
-            tlHeaderTools.Children.Add(tlWave);
-            tlHeaderTools.Children.Add(tlExpand);
-
-            var tlFrame = DarkTheme.MakeAePanelFrame("Timeline", _timeline, tlHeaderTools);
-            tlFrame.Margin = new Thickness(4, 0, 4, 4);
-            Grid.SetRow(tlFrame, 3);
-            root.Children.Add(tlFrame);
+            _lblCutStatus = DarkTheme.MakeLabel("Split applies to every layer at the playhead. Ctrl+click to split only selected layers.", true, 11);
+            _lblCutStatus.Margin = new Thickness(14, 0, 14, 0);
+            _lblCutStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+            Grid.SetRow(_lblCutStatus, 4);
+            root.Children.Add(_lblCutStatus);
 
             _outerWindowBorder.Child = root;
             Content = _outerWindowBorder;
+            UpdateUndoRedoButtons();
         }
 
-        private UIElement BuildLeftProjectAudioPanel()
+        private void OpenToolsLayoutMenu()
         {
-            var leftTabs = new TabControl
+            var menu = new ContextMenu
             {
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(2)
+                PlacementTarget = _toolsLayoutButton,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
             };
-            leftTabs.SetResourceReference(Control.BackgroundProperty, "BgPanelBrush");
+            AddToolsLayoutOption(menu, "Dock on right", ToolsPlacement.Docked);
+            AddToolsLayoutOption(menu, "Inside preview", ToolsPlacement.InPreview);
+            AddToolsLayoutOption(menu, "Hide tools", ToolsPlacement.Hidden);
+            _toolsLayoutButton.ContextMenu = menu;
+            menu.IsOpen = true;
+        }
 
-            // --- TAB 1: AFTER EFFECTS PROJECT BIN (Clips, Images, Audio) ---
+        private void AddToolsLayoutOption(ContextMenu menu, string label, ToolsPlacement placement)
+        {
+            var item = new MenuItem { Header = _toolsPlacement == placement ? "✓  " + label : label };
+            item.Click += (s, e) => SetToolsPlacement(placement);
+            menu.Items.Add(item);
+        }
+
+        private void SetToolsPlacement(ToolsPlacement placement)
+        {
+            if (_toolsPane.Parent != null && _toolsPlacement == placement) return;
+            var parent = _toolsPane.Parent as Grid;
+            if (parent != null)
+            {
+                if (_toolsPane.ActualWidth >= 280) _toolsWidth = _toolsPane.ActualWidth;
+                parent.Children.Remove(_toolsPane);
+            }
+
+            _toolsPlacement = placement;
+            bool docked = placement == ToolsPlacement.Docked;
+            bool integrated = placement == ToolsPlacement.InPreview;
+            SetToolsColumns(_workspaceGrid, docked, 10);
+            SetToolsColumns(_previewGrid, integrated, 5);
+            _toolsPane.BorderThickness = integrated ? new Thickness(1, 0, 0, 0) : new Thickness(1);
+            _toolsPane.CornerRadius = integrated ? new CornerRadius(0) : new CornerRadius(10);
+            if (docked) _workspaceGrid.Children.Add(_toolsPane);
+            if (integrated) _previewGrid.Children.Add(_toolsPane);
+            _toolsLayoutButton.Content = placement == ToolsPlacement.Hidden ? "Show tools ▾" : "Tools ▾";
+            SyncOverlayPosition();
+        }
+
+        private void SetToolsColumns(Grid grid, bool visible, double divider)
+        {
+            grid.ColumnDefinitions[1].Width = new GridLength(visible ? divider : 0);
+            ColumnDefinition pane = grid.ColumnDefinitions[2];
+            pane.MinWidth = visible ? 286 : 0;
+            // Leave space for the preview when restoring a width from a larger window.
+            double available = grid.ActualWidth > 0 ? grid.ActualWidth : Width - 30;
+            pane.Width = new GridLength(visible ? Math.Max(286, Math.Min(_toolsWidth, available - 530)) : 0);
+        }
+
+        private UIElement BuildHeader()
+        {
+            var header = new Border { Padding = new Thickness(14, 0, 8, 0), BorderThickness = new Thickness(0, 0, 0, 1) };
+            header.SetResourceReference(Border.BackgroundProperty, "BgHeaderBrush");
+            header.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
+            var dock = new DockPanel();
+            header.Child = dock;
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            WindowChrome.SetIsHitTestVisibleInChrome(actions, true);
+            DockPanel.SetDock(actions, Dock.Right);
+            dock.Children.Add(actions);
+
+            AddTool(actions, "Composition", "Set composition duration and render range", (s, e) => OpenCompositionSettings());
+            var options = AddTool(actions, "Options ▾", "Editor options", (s, e) =>
+            {
+                var button = (Button)s;
+                button.ContextMenu.PlacementTarget = button;
+                button.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                button.ContextMenu.IsOpen = true;
+            });
+            options.ContextMenu = BuildOptionsMenu();
+            _btnSave = AddTool(actions, "Save to source", "Replace the original video with your edits (Ctrl+S)",
+                async (s, e) => await SaveDirectInPlaceAsync(), DarkTheme.IconSave);
+            _btnExport = AddTool(actions, "Export", "Export to a new file (Ctrl+M)",
+                (s, e) => OpenExportDialog(), DarkTheme.IconExport, true);
+            _btnExport.Margin = new Thickness(0, 0, 16, 0);
+
+            var minimize = DarkTheme.MakeWindowChromeButton("─");
+            minimize.Click += (s, e) => WindowState = WindowState.Minimized;
+            _btnMaxRestore = DarkTheme.MakeWindowChromeButton("▢");
+            _btnMaxRestore.Click += (s, e) =>
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            var close = DarkTheme.MakeWindowChromeButton("✕", true);
+            close.Click += (s, e) => Close();
+            actions.Children.Add(minimize);
+            actions.Children.Add(_btnMaxRestore);
+            actions.Children.Add(close);
+
+            var identity = new DockPanel { Margin = new Thickness(0, 0, 16, 0) };
+            var mark = new Border
+            {
+                Width = 32, Height = 32, CornerRadius = new CornerRadius(8),
+                Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center,
+                Child = DarkTheme.MakeIconPath(DarkTheme.IconPlay, Brushes.White, 13)
+            };
+            mark.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+            DockPanel.SetDock(mark, Dock.Left);
+            identity.Children.Add(mark);
+
+            var title = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            title.Children.Add(DarkTheme.MakeLabel("Solo Editor", false, 15, true));
+            _lblHeaderInfo = DarkTheme.MakeLabel("Loading media…", true, 11);
+            _lblHeaderInfo.TextTrimming = TextTrimming.CharacterEllipsis;
+            title.Children.Add(_lblHeaderInfo);
+            identity.Children.Add(title);
+            dock.Children.Add(identity);
+            return header;
+        }
+
+        private ContextMenu BuildOptionsMenu()
+        {
+            var menu = new ContextMenu();
+            var shortcuts = new MenuItem { Header = "Keyboard shortcuts" };
+            shortcuts.Click += (s, e) => ShowShortcutsHelp();
+            menu.Items.Add(shortcuts);
+            var reset = new MenuItem { Header = "Reset all edits" };
+            reset.Click += (s, e) => ResetAllEdits();
+            menu.Items.Add(reset);
+
+            return menu;
+        }
+
+        private static void AddWorkspaceSplitter(Grid grid, int index, bool horizontal)
+        {
+            var splitter = new GridSplitter
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                ResizeDirection = horizontal ? GridResizeDirection.Rows : GridResizeDirection.Columns,
+                ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+                ShowsPreview = true,
+                Background = Brushes.Transparent
+            };
+            if (horizontal) Grid.SetRow(splitter, index);
+            else Grid.SetColumn(splitter, index);
+            grid.Children.Add(splitter);
+        }
+
+        private Border BuildTimelinePanel()
+        {
+            _timeline = new TimelineControl();
+            _timeline.SeekRequested += SeekTimelineTo;
+            _timeline.ScrubRequested += t => SeekTimelineTo(t, false);
+            _timeline.BeforeEditMutation += PushUndoSnapshot;
+            _timeline.LayerSelected += OnOverlayItemSelected;
+            _timeline.LayersModified += RefreshAllLists;
+            _timeline.LayerPreviewChanged += QueueLayerPreview;
+            _timeline.AudioMixChanged += () =>
+            {
+                if (_mpv != null && _project != null) ApplyPreviewAudio();
+            };
+            _timeline.QuickActionRequested += HandleTimelineQuickAction;
+
+            var toolbar = new DockPanel();
+            var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var viewTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(viewTools, Dock.Right);
+            toolbar.Children.Add(viewTools);
+            toolbar.Children.Add(tools);
+            _btnUndo = AddTool(tools, "", "Undo (Ctrl+Z)", (s, e) => Undo(), DarkTheme.IconUndo);
+            _btnRedo = AddTool(tools, "", "Redo (Ctrl+Y)", (s, e) => Redo(), DarkTheme.IconRedo);
+            _btnRedo.Margin = new Thickness(0, 0, 14, 0);
+            AddTool(tools, "Trim in", "Trim start to playhead (B)", (s, e) => TrimClipStartAtPlayhead());
+            AddTool(tools, "Split", "Split all layers, or only selected layers (C)", (s, e) => SplitClipAtPlayhead(), DarkTheme.IconCut);
+            AddTool(tools, "Split All", "Split every layer at the playhead (Shift+C)", (s, e) => SplitAtPlayhead(true));
+            AddTool(tools, "Trim out", "Trim end to playhead (N)", (s, e) => TrimClipEndAtPlayhead());
+            AddTool(tools, "Duplicate", "Duplicate selection (Ctrl+D)", (s, e) => DuplicateSelectedLayer());
+            AddTool(tools, "Delete", "Delete selection (Delete)", (s, e) => DeleteSelectedLayer())
+                .Margin = new Thickness(0, 0, 14, 0);
+
+            var add = AddTool(tools, "Add layer ▾", "Add a video, text, image, blur, or crop", (s, e) =>
+            {
+                var button = (Button)s;
+                button.ContextMenu.PlacementTarget = button;
+                button.ContextMenu.IsOpen = true;
+            });
+            add.ContextMenu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+            var addVideo = new MenuItem { Header = "Video file…" };
+            addVideo.Click += async (s, e) =>
+            {
+                var dialog = new OpenFileDialog { Title = "Add video layer", Filter = "Video|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.ts;*.m4v|All files|*.*" };
+                if (dialog.ShowDialog(this) == true) await AppendVideoFileToProjectAsync(dialog.FileName, _currentTimelineTime);
+            };
+            add.ContextMenu.Items.Add(addVideo);
+            AddLayerMenuItem(add.ContextMenu, "Text", TextTab, AddNewTextOverlay);
+            AddLayerMenuItem(add.ContextMenu, "Image", ImagesTab, AddNewImageOverlay);
+            AddLayerMenuItem(add.ContextMenu, "Blur", EffectsTab, AddNewBlurBox);
+            AddLayerMenuItem(add.ContextMenu, "Toggle crop", EffectsTab, () => _chkCropEnable.IsChecked = _chkCropEnable.IsChecked != true);
+
+            AddTool(viewTools, "Deselect", "Clear layer selection (Esc)", (s, e) => ClearTimelineSelection());
+            AddTool(viewTools, "Waveforms", "Show or hide audio waveforms", (s, e) =>
+            {
+                _timeline.ShowWaveforms = !_timeline.ShowWaveforms;
+                _timeline.Redraw();
+            });
+            AddTool(viewTools, "Resize", "Expand or restore the timeline", (s, e) =>
+            {
+                double expandedHeight = Math.Min(420, _timelineRowDef.MaxHeight);
+                _timelineRowDef.Height = new GridLength(_timelineRowDef.ActualHeight > 265 ? 260 : expandedHeight);
+            });
+            return DarkTheme.MakeWorkspacePanel("Timeline", _timeline, toolbar, true);
+        }
+
+        private void AddLayerMenuItem(ContextMenu menu, string label, int inspectorTab, Action action)
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += (s, e) =>
+            {
+                _tabs.SelectedIndex = inspectorTab;
+                action();
+            };
+            menu.Items.Add(item);
+        }
+
+        private void BuildMediaAndAudioTabs()
+        {
             var binGrid = new Grid { Margin = new Thickness(6) };
             binGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Search row
             binGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Column header
             binGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Assets list
-            binGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Bottom AE bar
+            binGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Media actions
 
-            var searchDock = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var lblHint = DarkTheme.MakeLabel("8 bpc", true, 10);
-            lblHint.VerticalAlignment = VerticalAlignment.Center;
-            lblHint.Margin = new Thickness(6, 0, 0, 0);
-            DockPanel.SetDock(lblHint, Dock.Right);
-            searchDock.Children.Add(lblHint);
+            var search = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+            search.Children.Add(DarkTheme.MakeLabel("Search media", true, 11));
 
             _txtProjectSearch = DarkTheme.MakeTextBox("");
             _txtProjectSearch.ToolTip = "Search clips, images & audio assets";
-            _txtProjectSearch.Tag = "Search";
+            _txtProjectSearch.Margin = new Thickness(0, 4, 0, 0);
             _txtProjectSearch.TextChanged += (s, e) => RefreshProjectBin();
-            searchDock.Children.Add(_txtProjectSearch);
-            Grid.SetRow(searchDock, 0);
-            binGrid.Children.Add(searchDock);
+            search.Children.Add(_txtProjectSearch);
+            Grid.SetRow(search, 0);
+            binGrid.Children.Add(search);
 
             var colHdr = new DockPanel { Margin = new Thickness(4, 0, 4, 4) };
             var typeHdr = DarkTheme.MakeLabel("Type", true, 10, true);
-            typeHdr.Width = 64;
+            typeHdr.Width = 72;
+            typeHdr.TextAlignment = TextAlignment.Right;
             DockPanel.SetDock(typeHdr, Dock.Right);
             colHdr.Children.Add(typeHdr);
             colHdr.Children.Add(DarkTheme.MakeLabel("Name", true, 10, true));
@@ -556,11 +559,13 @@ namespace SoloEditor.UI
             _lstProjectBin.SetResourceReference(Control.BackgroundProperty, "BgInputBrush");
             _lstProjectBin.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
             _lstProjectBin.SetResourceReference(Control.BorderBrushProperty, "BorderBrushRes");
+            _lstProjectBin.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            ScrollViewer.SetHorizontalScrollBarVisibility(_lstProjectBin, ScrollBarVisibility.Disabled);
             _lstProjectBin.MouseDoubleClick += (s, e) => AddSelectedBinAssetToTimeline();
             Grid.SetRow(_lstProjectBin, 2);
             binGrid.Children.Add(_lstProjectBin);
 
-            var binFoot = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+            var binFoot = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
             var btnImport = DarkTheme.MakeButton("+ Import", true, false);
             btnImport.ToolTip = "Import Images or Video Clips into Project Bin";
             btnImport.Padding = new Thickness(8, 3, 8, 3);
@@ -573,19 +578,23 @@ namespace SoloEditor.UI
             btnUse.Margin = new Thickness(0, 0, 4, 0);
             btnUse.Click += (s, e) => AddSelectedBinAssetToTimeline();
 
-            var btnDelBin = DarkTheme.MakeButton("Del", false, true);
+            var btnDelBin = DarkTheme.MakeButton("Remove");
             btnDelBin.ToolTip = "Remove imported item from Project Bin";
             btnDelBin.Padding = new Thickness(7, 3, 7, 3);
             btnDelBin.Click += (s, e) => DeleteSelectedBinAsset();
-            DockPanel.SetDock(btnDelBin, Dock.Right);
-
-            binFoot.Children.Add(btnDelBin);
+            var btnLayer = DarkTheme.MakeButton("+ Layer");
+            btnLayer.ToolTip = "Place selected media on a new layer at the playhead";
+            btnLayer.Padding = new Thickness(8, 3, 8, 3);
+            btnLayer.Margin = new Thickness(0, 0, 4, 0);
+            btnLayer.Click += (s, e) => AddSelectedBinAssetToTimeline(true);
             binFoot.Children.Add(btnImport);
             binFoot.Children.Add(btnUse);
+            binFoot.Children.Add(btnLayer);
+            binFoot.Children.Add(btnDelBin);
             Grid.SetRow(binFoot, 3);
             binGrid.Children.Add(binFoot);
 
-            leftTabs.Items.Add(new TabItem { Header = "Project", Content = binGrid });
+            _tabs.Items.Add(new TabItem { Header = "Media", Content = binGrid });
 
             // --- TAB 2: AUDIO MIXER & SOURCE INFO ---
             var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(8) };
@@ -599,7 +608,7 @@ namespace SoloEditor.UI
             infoStack.Children.Add(_lblSourceMetaCard);
             sp.Children.Add(DarkTheme.MakeCard(infoStack));
 
-            var tracksHeader = DarkTheme.MakeLabel("Audio Tracks (Names Preserved)", false, 11.5, true);
+            var tracksHeader = DarkTheme.MakeLabel("Audio tracks", false, 11.5, true);
             tracksHeader.Margin = new Thickness(2, 2, 0, 6);
             sp.Children.Add(tracksHeader);
 
@@ -679,8 +688,7 @@ namespace SoloEditor.UI
             sp.Children.Add(DarkTheme.MakeCard(muteCard));
 
             scroll.Content = sp;
-            leftTabs.Items.Add(new TabItem { Header = "Audio Mixer", Content = scroll });
-            return leftTabs;
+            _tabs.Items.Add(new TabItem { Header = "Audio", Content = scroll });
         }
 
         private void RefreshProjectBin()
@@ -721,7 +729,7 @@ namespace SoloEditor.UI
                 row.Children.Add(dot);
 
                 var typeLbl = DarkTheme.MakeLabel(shortKind, true, 9.5);
-                typeLbl.Width = 64;
+                typeLbl.Width = 72;
                 typeLbl.TextAlignment = TextAlignment.Right;
                 typeLbl.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(typeLbl, Dock.Right);
@@ -754,7 +762,7 @@ namespace SoloEditor.UI
             await HandleDroppedFilesAsync(dlg.FileNames, null);
         }
 
-        private async void AddSelectedBinAssetToTimeline()
+        private async void AddSelectedBinAssetToTimeline(bool stack = false)
         {
             if (_project == null || _lstProjectBin == null) return;
             int idx = _lstProjectBin.SelectedIndex;
@@ -779,36 +787,15 @@ namespace SoloEditor.UI
                 _project.Images.Add(img);
                 if (_overlayWindow != null) _overlayWindow.SelectedItemId = img.Id;
                 _timeline.SetSelectedLayer(img.Id);
-                _tabs.SelectedIndex = 2;
+                _tabs.SelectedIndex = ImagesTab;
                 RefreshAllLists();
                 _lstImages.SelectedIndex = _project.Images.Count - 1;
                 _lblCutStatus.Text = "Added image '" + asset.Name + "' to Timeline!";
                 _lblCutStatus.Foreground = DarkTheme.Success;
             }
-            else if (asset.Kind == "Video" && !string.IsNullOrEmpty(asset.FilePath) && File.Exists(asset.FilePath))
+            else if ((asset.Kind == "Video" || asset.Kind == "Audio") && !string.IsNullOrEmpty(asset.FilePath) && File.Exists(asset.FilePath))
             {
-                if (string.Equals(asset.FilePath, _inputFilePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    PushUndoSnapshot();
-                    double nextStart = _project.Clips.Count > 0 ? _project.Clips[_project.Clips.Count - 1].TimelineEnd : 0.0;
-                    var clone = new VideoClipItem
-                    {
-                        SourceStart = 0.0,
-                        SourceEnd = _project.Source.DurationSec,
-                        TimelineStart = nextStart,
-                        Speed = 1.0,
-                        ScalePercent = 100.0
-                    };
-                    _project.Clips.Add(clone);
-                    _timeline.SetSelectedLayer(clone.Id);
-                    RefreshAllLists();
-                    _lblCutStatus.Text = "Inserted video clip copy onto Timeline!";
-                    _lblCutStatus.Foreground = DarkTheme.Success;
-                }
-                else
-                {
-                    await AppendVideoFileToProjectAsync(asset.FilePath);
-                }
+                await AppendVideoFileToProjectAsync(asset.FilePath, stack ? (double?)_currentTimelineTime : null);
             }
         }
 
@@ -830,17 +817,16 @@ namespace SoloEditor.UI
 
         private UIElement BuildCenterCompositionPanel()
         {
-            var grid = new Grid { Background = DarkTheme.BrushFrom("#08090F") };
+            var grid = new Grid { Background = DarkTheme.BrushFrom("#0C0D0F") };
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
 
             _videoPanel = new WfPanel { BackColor = System.Drawing.Color.Black, Dock = System.Windows.Forms.DockStyle.Fill };
-            _wfHost = new WindowsFormsHost { Child = _videoPanel, Margin = new Thickness(8) };
+            _wfHost = new WindowsFormsHost { Child = _videoPanel, Margin = new Thickness(16, 12, 16, 12) };
             _wfHost.SizeChanged += (s, e) => SyncOverlayPosition();
             Grid.SetRow(_wfHost, 0);
             grid.Children.Add(_wfHost);
 
-            // AE Preview Transport Footer
             var footer = new Border
             {
                 BorderThickness = new Thickness(0, 1, 0, 0),
@@ -850,7 +836,7 @@ namespace SoloEditor.UI
             footer.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
             var dock = new DockPanel();
 
-            // Left: AE Violet Timecode Display
+            // Timeline position and output duration
             var tcStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _lblTimeDisplay = new TextBlock
             {
@@ -879,7 +865,7 @@ namespace SoloEditor.UI
             var volStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             volStack.Children.Add(DarkTheme.MakeLabel("Vol", true, 10.5));
             var sldVol = DarkTheme.MakeSlider(0, 100, 80, 1);
-            sldVol.Width = 75;
+            sldVol.Width = 50;
             sldVol.Margin = new Thickness(6, 0, 0, 0);
             sldVol.ValueChanged += (s, e) => { if (_mpv != null) _mpv.SetVolume(sldVol.Value); };
             volStack.Children.Add(sldVol);
@@ -918,6 +904,13 @@ namespace SoloEditor.UI
             trans.Children.Add(_btnPlayPause);
             trans.Children.Add(bFFwd);
             trans.Children.Add(bFwd);
+            foreach (Button transportButton in trans.Children)
+            {
+                transportButton.Padding = new Thickness(6, 5, 6, 5);
+                transportButton.MinWidth = 28;
+                System.Windows.Automation.AutomationProperties.SetName(
+                    transportButton, (string)transportButton.ToolTip);
+            }
             dock.Children.Add(trans);
 
             footer.Child = dock;
@@ -942,26 +935,19 @@ namespace SoloEditor.UI
             var sp = new StackPanel();
 
             var clipCard = new StackPanel();
-            clipCard.Children.Add(DarkTheme.MakeLabel("Timeline Clips (CapCut NLE)", false, 12, true));
+            clipCard.Children.Add(DarkTheme.MakeLabel("Clips in sequence", false, 12, true));
             _lstClips = new ListBox { Height = 122, Background = DarkTheme.BgInput, Foreground = DarkTheme.TextPrimary, BorderBrush = DarkTheme.BorderBrush, Margin = new Thickness(0, 6, 0, 6) };
             _lstClips.SelectionChanged += (s, e) => LoadSelectedClipToForm();
             clipCard.Children.Add(_lstClips);
 
-            var row1 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-            var btnSplit = DarkTheme.MakeButton("Split (C)", true, false, DarkTheme.IconCut);
-            btnSplit.Margin = new Thickness(0, 0, 4, 0);
-            btnSplit.Click += (s, e) => SplitClipAtPlayhead();
-
-            var btnDupClip = DarkTheme.MakeButton("Duplicate");
-            btnDupClip.Margin = new Thickness(0, 0, 4, 0);
-            btnDupClip.Click += (s, e) => DuplicateSelectedClipFromInspector();
-
-            var btnDelClip = DarkTheme.MakeButton("Delete Clip", false, true);
-            btnDelClip.Click += (s, e) => DeleteSelectedClipFromInspector();
-            row1.Children.Add(btnSplit);
-            row1.Children.Add(btnDupClip);
-            row1.Children.Add(btnDelClip);
-            clipCard.Children.Add(row1);
+            var clipMenu = new ContextMenu();
+            var duplicateClip = new MenuItem { Header = "Duplicate clip" };
+            duplicateClip.Click += (s, e) => DuplicateSelectedClipFromInspector();
+            var deleteClip = new MenuItem { Header = "Delete clip" };
+            deleteClip.Click += (s, e) => DeleteSelectedClipFromInspector();
+            clipMenu.Items.Add(duplicateClip);
+            clipMenu.Items.Add(deleteClip);
+            _lstClips.ContextMenu = clipMenu;
 
             var row2 = new StackPanel { Orientation = Orientation.Horizontal };
             var btnMoveL = DarkTheme.MakeButton("Move Left");
@@ -975,7 +961,7 @@ namespace SoloEditor.UI
             sp.Children.Add(DarkTheme.MakeCard(clipCard));
 
             var spdBox = new StackPanel();
-            spdBox.Children.Add(DarkTheme.MakeLabel("Selected Clip Speed & Scale", false, 12, true));
+            spdBox.Children.Add(DarkTheme.MakeLabel("Speed and scale", false, 12, true));
             var spdRow = new Grid { Margin = new Thickness(0, 6, 0, 6) };
             spdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             spdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
@@ -1015,7 +1001,7 @@ namespace SoloEditor.UI
             }
             spdBox.Children.Add(presets);
 
-            spdBox.Children.Add(DarkTheme.MakeLabel("Clip Zoom / Scale (S):", true, 11));
+            spdBox.Children.Add(DarkTheme.MakeLabel("Clip scale", true, 11));
             var sclRow = new Grid { Margin = new Thickness(0, 4, 0, 6) };
             sclRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             sclRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
@@ -1028,6 +1014,7 @@ namespace SoloEditor.UI
                 var clip = GetTargetSelectedClip();
                 if (clip == null) return;
                 clip.ScalePercent = Math.Round(_sldClipScale.Value);
+                QueueLayerPreview();
                 _lblClipScale.Text = string.Format("{0:0}%", clip.ScalePercent);
                 UpdateClipListEntry(clip);
                 _timeline.Redraw();
@@ -1038,12 +1025,12 @@ namespace SoloEditor.UI
             sclRow.Children.Add(_lblClipScale);
             spdBox.Children.Add(sclRow);
 
-            var btnResetClipScale = DarkTheme.MakeButton("Reset Zoom 100%");
+            var btnResetClipScale = DarkTheme.MakeButton("Reset scale");
             btnResetClipScale.Click += (s, e) => { PushUndoSnapshot(); _sldClipScale.Value = 100; };
             spdBox.Children.Add(btnResetClipScale);
 
             sp.Children.Add(DarkTheme.MakeCard(spdBox));
-            return MakeTab("Clips / Speed", sp);
+            return MakeTab("Clips", sp);
         }
 
         private TabItem BuildTextTab()
@@ -1348,7 +1335,7 @@ namespace SoloEditor.UI
             colCard.Children.Add(btnResetCol);
             sp.Children.Add(DarkTheme.MakeCard(colCard));
 
-            return MakeTab("Effects / Crop", sp);
+            return MakeTab("Effects", sp);
         }
 
         private void AddAspectButton(StackPanel parent, string label, double targetAspect)
@@ -1407,14 +1394,22 @@ namespace SoloEditor.UI
                 _overlayWindow.BackgroundClicked += () => { if (_mpv != null) _mpv.TogglePause(); };
                 _overlayWindow.BeforeOverlayDrag += () => PushUndoSnapshot();
                 _overlayWindow.OverlayModified += () => { RefreshAllLists(); };
-                _overlayWindow.ItemSelected += id => OnOverlayItemSelected(id);
-                _overlayWindow.FilesDropped += async (files, normPos) => await HandleDroppedFilesAsync(files, normPos);
+                _overlayWindow.ItemSelected += id => { _timeline.SetSelectedLayer(id); OnOverlayItemSelected(id); };
+                _overlayWindow.FilesDropped += async (files, normPos) => await HandleDroppedFilesAsync(files, normPos, true);
                 _overlayWindow.OverlayContextAction += (id, action) => HandleOverlayContextAction(id, action);
                 _overlayWindow.Show();
                 SyncOverlayPosition();
 
                 _mpv = new MpvIpcHost();
-                _mpv.TimeChanged += t => Dispatcher.BeginInvoke(new Action(() => OnMpvTimeChanged(t)));
+                _mpv.TimeChanged += QueuePreviewTime;
+                _mpv.AudioNamesChanged += (path, names) => Dispatcher.BeginInvoke(new Action(() => RefreshPreviewTrackNames(path, names)));
+                _mpv.FileLoaded += () => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_mpv == null) return;
+                    _mpv.InvalidateAudioMix();
+                    ApplyPreviewAudio();
+                    ApplyPreviewVideo();
+                }));
                 _mpv.PauseChanged += p => Dispatcher.BeginInvoke(new Action(() =>
                 {
                     _btnPlayPause.Content = DarkTheme.MakeIconPath(p ? DarkTheme.IconPlay : DarkTheme.IconPause, DarkTheme.TextPrimary, 12);
@@ -1422,11 +1417,10 @@ namespace SoloEditor.UI
 
                 await _mpv.StartAsync(_videoPanel.Handle, _inputFilePath, _initialStartSec);
                 _mpv.SetVolume(80);
-                _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
-
                 _lastMpvTime = _initialStartSec;
                 _activePreviewClipId = _project.Clips.Count > 0 ? _project.Clips[0].Id : null;
                 _currentTimelineTime = _initialStartSec;
+                ApplyPreviewAudio();
                 UpdateUndoRedoButtons();
                 RefreshAllLists();
                 ExtractAllWaveformsAsync();
@@ -1461,8 +1455,8 @@ namespace SoloEditor.UI
 
                 var chk = DarkTheme.MakeCheckBox("", tr.Included);
                 chk.PreviewMouseLeftButtonDown += (s, e) => PushUndoSnapshot();
-                chk.Checked += (s, e) => { tr.Included = true; if (_mpv != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks); _timeline.Redraw(); };
-                chk.Unchecked += (s, e) => { tr.Included = false; if (_mpv != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks); _timeline.Redraw(); };
+                chk.Checked += (s, e) => { tr.Included = true; if (_mpv != null) ApplyPreviewAudio(); _timeline.Redraw(); };
+                chk.Unchecked += (s, e) => { tr.Included = false; if (_mpv != null) ApplyPreviewAudio(); _timeline.Redraw(); };
                 Grid.SetColumn(chk, 0);
 
                 var txtName = DarkTheme.MakeTextBox(string.IsNullOrWhiteSpace(tr.Title) ? ("Track " + (tr.AudioOrderIndex + 1)) : tr.Title);
@@ -1488,7 +1482,7 @@ namespace SoloEditor.UI
                 {
                     tr.Volume = sldVol.Value;
                     lblPct.Text = string.Format("{0}%", (int)(tr.Volume * 100));
-                    if (_mpv != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                    if (_mpv != null) ApplyPreviewAudio();
                 };
                 Grid.SetColumn(sldVol, 1);
                 Grid.SetColumn(lblPct, 2);
@@ -1502,132 +1496,173 @@ namespace SoloEditor.UI
 
         private void SyncOverlayPosition()
         {
-            if (_overlayWindow == null || _wfHost == null || PresentationSource.FromVisual(_wfHost) == null) return;
-            try
-            {
-                Point pt = _wfHost.PointToScreen(new Point(0, 0));
-                var source = PresentationSource.FromVisual(this);
-                double dpiX = source != null ? source.CompositionTarget.TransformToDevice.M11 : 1.0;
-                double dpiY = source != null ? source.CompositionTarget.TransformToDevice.M22 : 1.0;
-                _overlayWindow.SyncPosition(new Point(pt.X / dpiX, pt.Y / dpiY), _wfHost.ActualWidth, _wfHost.ActualHeight);
-            }
-            catch { }
+            if (_overlayWindow != null && !_overlayResizeTimer.IsEnabled) _overlayResizeTimer.Start();
         }
 
-        private void RefreshOverlayNow()
+        private void UpdateOverlayPosition()
         {
-            if (_overlayWindow != null) _overlayWindow.RefreshOverlays(_project, _currentTimelineTime);
+            if (_overlayWindow == null || _wfHost == null || !IsVisible || WindowState == WindowState.Minimized ||
+                PresentationSource.FromVisual(_wfHost) == null) return;
+            var source = PresentationSource.FromVisual(this);
+            if (source == null || source.CompositionTarget == null) return;
+            Point pt = _wfHost.PointToScreen(new Point(0, 0));
+            var scale = source.CompositionTarget.TransformToDevice;
+            _overlayWindow.SyncPosition(new Point(pt.X / scale.M11, pt.Y / scale.M22),
+                _wfHost.ActualWidth, _wfHost.ActualHeight);
+        }
+
+        private void RefreshOverlayNow(bool timingOnly = false)
+        {
+            if (_overlayWindow != null) _overlayWindow.RefreshOverlays(_project, _currentTimelineTime, timingOnly);
+        }
+
+        private void QueuePreviewTime(double time)
+        {
+            Interlocked.Exchange(ref _latestPreviewTime, time);
+            if (Interlocked.Exchange(ref _previewUpdatePending, 1) != 0) return;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+            {
+                Interlocked.Exchange(ref _previewUpdatePending, 0);
+                OnMpvTimeChanged(Interlocked.CompareExchange(ref _latestPreviewTime, 0, 0));
+            }));
         }
 
         private void OnMpvTimeChanged(double sourceSec)
         {
+            if (_project == null || DateTime.UtcNow < _ignorePreviewUntil) return;
+            var active = FindClipById(_activePreviewClipId);
+            if (active == null) return;
             _lastMpvTime = sourceSec;
-            if (_project == null || _project.Clips.Count == 0) return;
-
-            if (_isSeekingCutSkip) return;
-
-            VideoClipItem activeClip = FindClipById(_activePreviewClipId);
-            if (activeClip == null) activeClip = _project.FindClipAtTimelineTime(_currentTimelineTime);
-            if (activeClip == null) activeClip = _project.Clips[0];
-            _activePreviewClipId = activeClip.Id;
-
+            double position = active.TimelineStart + Math.Max(0, sourceSec - active.SourceStart) / active.Speed;
             if (_chkPreviewEdits.IsChecked == true && _mpv != null && !_mpv.IsPaused)
             {
-                if (sourceSec < activeClip.SourceStart - 0.08)
+                double boundary = active.TimelineEnd;
+                foreach (var clip in _project.Clips)
+                    if (_project.IsVideoAbove(clip.VideoTrack, active.VideoTrack) && clip.TimelineStart > _currentTimelineTime + 0.001)
+                        boundary = Math.Min(boundary, clip.TimelineStart);
+
+                if (position >= boundary - 0.045)
                 {
-                    JumpToClipSource(activeClip, activeClip.SourceStart);
-                    return;
-                }
-                if (sourceSec >= activeClip.SourceEnd - 0.04)
-                {
-                    int idx = _project.Clips.IndexOf(activeClip);
-                    if (idx >= 0 && idx + 1 < _project.Clips.Count)
+                    var next = _project.FindClipAtTimelineTime(boundary);
+                    if (next == null)
+                        next = _project.Clips.FirstOrDefault(c => c.TimelineStart >= boundary);
+                    if (next == null)
                     {
-                        var nextClip = _project.Clips[idx + 1];
-                        _activePreviewClipId = nextClip.Id;
-                        JumpToClipSource(nextClip, nextClip.SourceStart);
-                        return;
+                        _mpv.Pause();
+                        SeekTimelineTo(_project.Clips[0].TimelineStart);
                     }
                     else
                     {
-                        _mpv.Pause();
-                        var first = _project.Clips[0];
-                        _activePreviewClipId = first.Id;
-                        JumpToClipSource(first, first.SourceStart);
-                        return;
+                        SeekTimelineTo(Math.Max(boundary, next.TimelineStart), true, false);
                     }
+                    return;
                 }
-                _mpv.SetSpeed(activeClip.Speed);
             }
+            UpdatePreviewTime(Math.Min(position, active.TimelineEnd));
+            if (active.Transform != null && active.Transform.IsAnimated) QueueLayerPreview();
+            if (_mpv != null && active.ZoomKeys != null && active.ZoomKeys.Count > 0)
+                _mpv.SetAnimatedZoom(_chkPreviewEdits.IsChecked == true ? active.ZoomAt(_currentTimelineTime) : 100);
+        }
 
-            _currentTimelineTime = ClipSourceToTimelineTime(activeClip, sourceSec);
-            _timeline.UpdateTime(_currentTimelineTime);
+        private void UpdatePreviewTime(double timelineSec)
+        {
+            _currentTimelineTime = timelineSec;
+            _timeline.UpdateTime(timelineSec);
             RefreshTimeLabel();
-            RefreshOverlayNow();
+            RefreshOverlayNow(true);
+            ApplyPreviewAudio();
         }
 
-        private static double ClipSourceToTimelineTime(VideoClipItem clip, double sourceSec)
+        private void SeekTimelineTo(double timelineSec)
         {
-            if (clip == null) return Math.Max(0.0, sourceSec);
-            double srcOffset = Math.Max(0.0, Math.Min(clip.SourceDuration, sourceSec - clip.SourceStart));
-            return clip.TimelineStart + srcOffset / Math.Max(0.25, clip.Speed);
+            SeekTimelineTo(timelineSec, true);
         }
 
-        private async void JumpToClipSource(VideoClipItem clip, double sourceSec)
+        private void SeekTimelineTo(double timelineSec, bool exact, bool pauseOnLoad = true)
         {
+            if (_project == null || _project.Clips.Count == 0) return;
+            double clamped = Math.Max(0, Math.Min(Math.Max(0, _project.ComputeRulerDuration() - 0.001), timelineSec));
+            VideoClipItem clip;
+            double srcSec = _project.TimelineTimeToSourceTime(clamped, out clip);
+            UpdatePreviewTime(clamped);
+            _ignorePreviewUntil = DateTime.UtcNow.AddMilliseconds(exact ? 150 : 220);
             if (clip == null || _mpv == null) return;
-            _isSeekingCutSkip = true;
-            _currentTimelineTime = ClipSourceToTimelineTime(clip, sourceSec);
-            _timeline.UpdateTime(_currentTimelineTime);
-            RefreshTimeLabel();
-            RefreshOverlayNow();
-            _mpv.SetSpeed(clip.Speed);
 
-            string targetFile = (!string.IsNullOrEmpty(clip.SourceFilePath)) ? clip.SourceFilePath : (_project != null && _project.Source != null ? _project.Source.FilePath : null);
-            if (!string.IsNullOrEmpty(targetFile) && !string.Equals(_currentLoadedMpvFile, targetFile, StringComparison.OrdinalIgnoreCase))
+            string file = clip.SourceFilePath ?? _project.Source.FilePath;
+            bool changesFile = !string.Equals(_currentLoadedMpvFile, file, StringComparison.OrdinalIgnoreCase);
+            if (changesFile && !exact) return;
+            _activePreviewClipId = clip.Id;
+            if (changesFile)
             {
-                _mpv.LoadFile(targetFile, sourceSec);
-                _currentLoadedMpvFile = targetFile;
+                _mpv.LoadFile(file, srcSec, pauseOnLoad && _mpv.IsPaused);
+                _currentLoadedMpvFile = file;
             }
             else
             {
-                _mpv.SeekAbsolute(sourceSec);
+                _mpv.SeekAbsolute(srcSec, exact);
             }
-            await Task.Delay(120);
-            _isSeekingCutSkip = false;
+            _mpv.SetSpeed(_chkPreviewEdits.IsChecked == true ? clip.Speed : 1);
+            ApplyPreviewVideo();
+            if (!changesFile) ApplyPreviewAudio();
         }
 
-        private async void SeekTimelineTo(double timelineSec)
+        private void QueueLayerPreview()
         {
-            if (_project == null || _project.Clips.Count == 0) return;
-            double total = Math.Max(_project.ComputeTotalOutputDuration(), _project.ComputeRulerDuration());
-            double clamped = Math.Max(0, Math.Min(Math.Max(0, total - 0.01), timelineSec));
-            _currentTimelineTime = clamped;
-            VideoClipItem clip;
-            double srcSec = _project.TimelineTimeToSourceTime(clamped, out clip);
-            if (clip != null) _activePreviewClipId = clip.Id;
-            else if (_project.Clips.Count > 0) srcSec = _project.Clips[0].SourceStart;
-            _lastMpvTime = srcSec;
-            _timeline.UpdateTime(_currentTimelineTime);
-            RefreshTimeLabel();
-            RefreshOverlayNow();
-            if (_mpv != null)
+            if (!_layerPreviewTimer.IsEnabled) _layerPreviewTimer.Start();
+        }
+
+        private void ApplyPreviewVideo(bool refreshPausedFrame = false)
+        {
+            if (_mpv == null || _project == null) return;
+            var clip = _chkPreviewEdits.IsChecked == true ? FindClipById(_activePreviewClipId) : null;
+            _mpv.ApplyVideoFilter(LayerTransformFilter.Preview(clip,
+                Math.Max(2, _project.Source.Width), Math.Max(2, _project.Source.Height), _currentTimelineTime), refreshPausedFrame);
+            _mpv.SetAnimatedZoom(clip == null ? 100 : clip.ZoomAt(_currentTimelineTime));
+        }
+
+        private void ApplyPreviewAudio()
+        {
+            if (_mpv == null || _project == null) return;
+            bool original = string.Equals(_currentLoadedMpvFile, _project.Source.FilePath, StringComparison.OrdinalIgnoreCase);
+            var tracks = new List<AudioTrackInfo>();
+            foreach (var track in _project.Source.AudioTracks)
             {
-                _isSeekingCutSkip = true;
-                string targetFile = (clip != null && !string.IsNullOrEmpty(clip.SourceFilePath)) ? clip.SourceFilePath : (_project != null && _project.Source != null ? _project.Source.FilePath : null);
-                if (!string.IsNullOrEmpty(targetFile) && !string.Equals(_currentLoadedMpvFile, targetFile, StringComparison.OrdinalIgnoreCase))
+                var clip = track.Clips.FirstOrDefault(c =>
+                    string.Equals(c.SourceFilePath ?? _project.Source.FilePath, _currentLoadedMpvFile, StringComparison.OrdinalIgnoreCase) &&
+                    _currentTimelineTime >= c.TimelineStart && _currentTimelineTime < c.TimelineEnd);
+                if (clip == null) continue;
+                tracks.Add(new AudioTrackInfo
                 {
-                    _mpv.LoadFile(targetFile, srcSec);
-                    _currentLoadedMpvFile = targetFile;
-                }
-                else
-                {
-                    _mpv.SeekAbsolute(srcSec);
-                }
-                if (clip != null && _chkPreviewEdits.IsChecked == true) _mpv.SetSpeed(clip.Speed);
-                await Task.Delay(120);
-                _isSeekingCutSkip = false;
+                    AudioOrderIndex = original && string.IsNullOrEmpty(clip.SourceFilePath) ? track.AudioOrderIndex : clip.SourceAudioIndex,
+                    Included = track.Included,
+                    Volume = track.Volume,
+                    PreviewGainFilter = clip.GainFilter(true)
+                });
             }
+            _mpv.ApplyMultiTrackAudio(tracks.GroupBy(t => t.AudioOrderIndex).Select(g => g.First()).ToList());
+        }
+
+        private void RefreshPreviewTrackNames(string path, List<string> names)
+        {
+            if (_project == null || string.IsNullOrEmpty(path) ||
+                !string.Equals(path, _currentLoadedMpvFile, StringComparison.OrdinalIgnoreCase)) return;
+            bool changed = false;
+            foreach (var track in _project.Source.AudioTracks)
+            {
+                var clip = track.Clips.FirstOrDefault(c =>
+                    string.Equals(c.SourceFilePath ?? _project.Source.FilePath, path, StringComparison.OrdinalIgnoreCase));
+                if (clip == null) continue;
+                int index = string.IsNullOrEmpty(clip.SourceFilePath) ? track.AudioOrderIndex : clip.SourceAudioIndex;
+                if (index < 0 || index >= names.Count || string.IsNullOrWhiteSpace(names[index])) continue;
+                if (!string.IsNullOrWhiteSpace(track.Title) &&
+                    !string.Equals(track.Title, "Audio " + (index + 1), StringComparison.OrdinalIgnoreCase)) continue;
+                if (track.Title == names[index]) continue;
+                track.Title = names[index];
+                changed = true;
+            }
+            if (!changed) return;
+            PopulateAudioTracksUi();
+            _timeline.Redraw();
         }
 
         private void RefreshTimeLabel()
@@ -1677,8 +1712,6 @@ namespace SoloEditor.UI
         {
             if (_btnUndo != null) { _btnUndo.IsEnabled = _undoStack.Count > 0; _btnUndo.Opacity = _undoStack.Count > 0 ? 1.0 : 0.4; }
             if (_btnRedo != null) { _btnRedo.IsEnabled = _redoStack.Count > 0; _btnRedo.Opacity = _redoStack.Count > 0 ? 1.0 : 0.4; }
-            if (_btnTlUndo != null) { _btnTlUndo.IsEnabled = _undoStack.Count > 0; _btnTlUndo.Opacity = _undoStack.Count > 0 ? 1.0 : 0.4; }
-            if (_btnTlRedo != null) { _btnTlRedo.IsEnabled = _redoStack.Count > 0; _btnTlRedo.Opacity = _redoStack.Count > 0 ? 1.0 : 0.4; }
         }
 
         private void Undo()
@@ -1719,7 +1752,7 @@ namespace SoloEditor.UI
                 _sldFadeOut.Value = _project.Color.FadeOutSec;
 
                 PopulateAudioTracksUi();
-                if (_mpv != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                if (_mpv != null) ApplyPreviewAudio();
                 double outDur = _project.ComputeTotalOutputDuration();
                 if (_currentTimelineTime > outDur) _currentTimelineTime = Math.Max(0, outDur - 0.05);
                 if (FindClipById(_timeline.SelectedId) == null && _project.Clips.Count > 0 && _timeline.SelectedId != null && _timeline.SelectedId.StartsWith("CLIP_"))
@@ -1795,7 +1828,7 @@ namespace SoloEditor.UI
             _lblClipSpeed.Text = string.Format("{0:0.00}x", c.Speed);
             _sldClipScale.Value = c.ScalePercent;
             _lblClipScale.Text = string.Format("{0:0}%", c.ScalePercent);
-            _timeline.SetSelectedLayer(c.Id);
+            if (!_syncingInspector) _timeline.SetSelectedLayer(c.Id);
             _updatingClipUi = false;
         }
 
@@ -1816,67 +1849,52 @@ namespace SoloEditor.UI
 
         private void SplitClipAtPlayhead()
         {
+            SplitAtPlayhead(false);
+        }
+
+        private void SplitAtPlayhead(bool forceAll)
+        {
             if (_project == null || _project.Clips.Count == 0) return;
 
-            var selIds = new List<string>(_timeline.SelectedIds);
-            if (selIds.Count == 0 && !string.IsNullOrEmpty(_timeline.SelectedId))
-                selIds.Add(_timeline.SelectedId);
-
-            int splitCount = 0;
-            PushUndoSnapshot();
-
-            if (selIds.Count > 0)
+            double at = _currentTimelineTime;
+            var selected = forceAll ? null : _timeline.SelectedIds;
+            var videos = _project.Clips.Where(c => SplitTarget(selected, c.Id, at, c.TimelineStart, c.TimelineEnd, c.Speed)).ToList();
+            var audio = _project.Source.AudioTracks.SelectMany(t => t.Clips)
+                .Where(c => SplitTarget(selected, c.Id, at, c.TimelineStart, c.TimelineEnd, c.Speed)).ToList();
+            var overlays = _project.Texts.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id)
+                .Concat(_project.Images.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id))
+                .Concat(_project.Blurs.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id))
+                .Concat(_project.AudioMutes.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id)).ToList();
+            int count = videos.Count + audio.Count + overlays.Count;
+            if (count == 0)
             {
-                foreach (var id in selIds)
-                {
-                    var aclip = FindAudioClipById(id);
-                    if (aclip != null)
-                    {
-                        string newAId = _project.SplitAudioClipAtTimelineTime(aclip.AudioOrderIndex, _currentTimelineTime);
-                        if (newAId != null) splitCount++;
-                        continue;
-                    }
-                    var vclip = FindClipById(id);
-                    if (vclip != null)
-                    {
-                        string newVId = _project.SplitClipAtTimelineTime(_currentTimelineTime);
-                        if (newVId != null)
-                        {
-                            _activePreviewClipId = newVId;
-                            splitCount++;
-                        }
-                        continue;
-                    }
-                    if (SplitOverlayLayerAtTimelineTime(id, _currentTimelineTime))
-                    {
-                        splitCount++;
-                    }
-                }
-            }
-
-            if (splitCount == 0)
-            {
-                string newRightId = _project.SplitClipAtTimelineTime(_currentTimelineTime);
-                if (newRightId != null)
-                {
-                    _activePreviewClipId = newRightId;
-                    _timeline.SetSelectedLayer(newRightId);
-                    splitCount++;
-                }
-            }
-
-            if (splitCount == 0)
-            {
-                if (_undoStack.Count > 0) _undoStack.RemoveAt(_undoStack.Count - 1);
-                UpdateUndoRedoButtons();
-                _lblCutStatus.Text = "Place playhead inside selected clip(s) to split";
-                _lblCutStatus.Foreground = DarkTheme.Warning;
+                _lblCutStatus.Text = selected == null || selected.Count == 0 ? "No layer crosses the playhead." : "No selected layer crosses the playhead.";
                 return;
             }
 
+            PushUndoSnapshot();
+            foreach (var clip in videos) _project.SplitClipAtTimelineTime(at, clip.Id);
+            foreach (var clip in audio) _project.SplitAudioClipAtTimelineTime(clip.AudioOrderIndex, at, clip.Id);
+            foreach (var id in overlays) SplitOverlayLayerAtTimelineTime(id, at);
+            var visible = _project.FindClipAtTimelineTime(at);
+            if (visible != null) _activePreviewClipId = visible.Id;
             RefreshAllLists();
-            _lblCutStatus.Text = string.Format("Split {0} track strip(s) at playhead! (Ctrl+Z to Undo)", splitCount);
-            _lblCutStatus.Foreground = DarkTheme.Success;
+            _lblCutStatus.Foreground = DarkTheme.TextPrimary;
+            _lblCutStatus.Text = string.Format("Split {0} {1} at playhead.", count, count == 1 ? "layer" : "layers");
+        }
+
+        private static bool SplitTarget(HashSet<string> selected, string id, double at, double start, double end, double speed = 1)
+        {
+            double margin = Math.Max(0.08, 0.08 / speed);
+            return (selected == null || selected.Count == 0 || selected.Contains(id)) && at > start + margin && at < end - margin;
+        }
+
+        private void ClearTimelineSelection()
+        {
+            _timeline.SetSelectedLayer(null);
+            if (_overlayWindow != null) _overlayWindow.SelectedItemId = null;
+            RefreshOverlayNow();
+            _lblCutStatus.Text = "No selection. Split applies to every layer under the playhead.";
         }
 
         private bool SplitOverlayLayerAtTimelineTime(string id, double timelineSec)
@@ -1889,6 +1907,7 @@ namespace SoloEditor.UI
                 txt.EndSec = timelineSec;
                 var clone = new TextOverlay
                 {
+                    Transform = txt.Transform == null ? null : txt.Transform.Copy(),
                     Text = txt.Text,
                     FontFamily = txt.FontFamily,
                     FontSize = txt.FontSize,
@@ -1916,6 +1935,7 @@ namespace SoloEditor.UI
                 img.EndSec = timelineSec;
                 var clone = new ImageOverlay
                 {
+                    Transform = img.Transform == null ? null : img.Transform.Copy(),
                     FilePath = img.FilePath,
                     FileName = img.FileName,
                     XNorm = img.XNorm,
@@ -1936,6 +1956,7 @@ namespace SoloEditor.UI
                 bl.EndSec = timelineSec;
                 var clone = new BlurBox
                 {
+                    Transform = bl.Transform == null ? null : bl.Transform.Copy(),
                     XNorm = bl.XNorm,
                     YNorm = bl.YNorm,
                     WidthNorm = bl.WidthNorm,
@@ -1945,6 +1966,19 @@ namespace SoloEditor.UI
                     Strength = bl.Strength
                 };
                 _project.Blurs.Add(clone);
+                return true;
+            }
+            var mute = _project.AudioMutes.FirstOrDefault(m => m.Id == id);
+            if (mute != null && SplitTarget(null, mute.Id, timelineSec, mute.StartSec, mute.EndSec))
+            {
+                _project.AudioMutes.Add(new AudioMuteRange
+                {
+                    TargetTrackIndex = mute.TargetTrackIndex,
+                    TrackLabel = mute.TrackLabel,
+                    StartSec = timelineSec,
+                    EndSec = mute.EndSec
+                });
+                mute.EndSec = timelineSec;
                 return true;
             }
             return false;
@@ -2008,15 +2042,15 @@ namespace SoloEditor.UI
         {
             var clip = GetTargetSelectedClip();
             if (clip == null || _project == null) return;
-            int idx = _project.Clips.IndexOf(clip);
-            int target = idx + delta;
-            if (target < 0 || target >= _project.Clips.Count) return;
+            var track = _project.Clips.Where(c => c.VideoTrack == clip.VideoTrack).ToList();
+            int next = track.IndexOf(clip) + delta;
+            if (next < 0 || next >= track.Count) return;
             PushUndoSnapshot();
-            _project.MoveClipToIndex(clip.Id, target);
+            _project.MoveClipToIndex(clip.Id, _project.Clips.IndexOf(track[next]));
             _timeline.SetSelectedLayer(clip.Id);
             RefreshAllLists();
             SeekTimelineTo(clip.TimelineStart + 0.01);
-            _lblCutStatus.Text = "Clip moved to slot #" + (target + 1);
+            _lblCutStatus.Text = "Clip moved to slot #" + (next + 1);
             _lblCutStatus.Foreground = DarkTheme.AccentLight;
         }
 
@@ -2160,23 +2194,42 @@ namespace SoloEditor.UI
 
         private void OnOverlayItemSelected(string id)
         {
-            if (_overlayWindow != null) _overlayWindow.SelectedItemId = id;
-            _timeline.SetSelectedLayer(id);
-            for (int i = 0; i < _project.Clips.Count; i++)
-                if (_project.Clips[i].Id == id)
-                {
-                    _activePreviewClipId = id;
-                    _tabs.SelectedIndex = 0;
-                    _lstClips.SelectedIndex = i;
-                    LoadSelectedClipToForm();
-                    return;
-                }
-            for (int i = 0; i < _project.Texts.Count; i++)
-                if (_project.Texts[i].Id == id) { _tabs.SelectedIndex = 1; _lstTexts.SelectedIndex = i; return; }
-            for (int i = 0; i < _project.Images.Count; i++)
-                if (_project.Images[i].Id == id) { _tabs.SelectedIndex = 2; _lstImages.SelectedIndex = i; return; }
-            for (int i = 0; i < _project.Blurs.Count; i++)
-                if (_project.Blurs[i].Id == id) { _tabs.SelectedIndex = 3; _lstBlurs.SelectedIndex = i; return; }
+            if (_project == null) return;
+            if (string.IsNullOrEmpty(id))
+            {
+                if (_overlayWindow != null) _overlayWindow.SelectedItemId = null;
+                RefreshLayerProperties();
+                RefreshOverlayNow();
+                return;
+            }
+            if (_tabs.SelectedItem == _layerPropertiesTab)
+            {
+                if (_overlayWindow != null) _overlayWindow.SelectedItemId = id;
+                RefreshLayerProperties();
+                RefreshOverlayNow();
+                return;
+            }
+            bool wasSyncing = _syncingInspector;
+            _syncingInspector = true;
+            try
+            {
+                if (_overlayWindow != null) _overlayWindow.SelectedItemId = id;
+                for (int i = 0; i < _project.Clips.Count; i++)
+                    if (_project.Clips[i].Id == id)
+                    {
+                        _tabs.SelectedIndex = ClipsTab;
+                        _lstClips.SelectedIndex = i;
+                        LoadSelectedClipToForm();
+                        return;
+                    }
+                for (int i = 0; i < _project.Texts.Count; i++)
+                    if (_project.Texts[i].Id == id) { _tabs.SelectedIndex = TextTab; _lstTexts.SelectedIndex = i; return; }
+                for (int i = 0; i < _project.Images.Count; i++)
+                    if (_project.Images[i].Id == id) { _tabs.SelectedIndex = ImagesTab; _lstImages.SelectedIndex = i; return; }
+                for (int i = 0; i < _project.Blurs.Count; i++)
+                    if (_project.Blurs[i].Id == id) { _tabs.SelectedIndex = EffectsTab; _lstBlurs.SelectedIndex = i; return; }
+            }
+            finally { _syncingInspector = wasSyncing; }
         }
 
         private void LoadSelectedTextToForm()
@@ -2195,7 +2248,7 @@ namespace SoloEditor.UI
             _txtTextStart.Text = TimeFormat.Invariant(t.StartSec);
             _txtTextEnd.Text = TimeFormat.Invariant(t.EndSec);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = t.Id;
-            _timeline.SetSelectedLayer(t.Id);
+            if (!_syncingInspector) _timeline.SetSelectedLayer(t.Id);
             _updatingTextUi = false;
             RefreshOverlayNow();
         }
@@ -2216,7 +2269,7 @@ namespace SoloEditor.UI
             double s, e;
             if (double.TryParse(_txtTextStart.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out s)) t.StartSec = Math.Max(0, s);
             if (double.TryParse(_txtTextEnd.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out e)) t.EndSec = Math.Max(t.StartSec, e);
-            _lstTexts.Items[idx] = t.DisplayLabel;
+            ((ListBoxItem)_lstTexts.Items[idx]).Content = t.DisplayLabel;
             _timeline.Redraw();
             RefreshOverlayNow();
         }
@@ -2249,7 +2302,7 @@ namespace SoloEditor.UI
             _txtImgStart.Text = TimeFormat.Invariant(im.StartSec);
             _txtImgEnd.Text = TimeFormat.Invariant(im.EndSec);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = im.Id;
-            _timeline.SetSelectedLayer(im.Id);
+            if (!_syncingInspector) _timeline.SetSelectedLayer(im.Id);
             _updatingImgUi = false;
             RefreshOverlayNow();
         }
@@ -2264,7 +2317,7 @@ namespace SoloEditor.UI
             double s, e;
             if (double.TryParse(_txtImgStart.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out s)) im.StartSec = Math.Max(0, s);
             if (double.TryParse(_txtImgEnd.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out e)) im.EndSec = Math.Max(im.StartSec, e);
-            _lstImages.Items[idx] = im.DisplayLabel;
+            ((ListBoxItem)_lstImages.Items[idx]).Content = im.DisplayLabel;
             _timeline.Redraw();
             RefreshOverlayNow();
         }
@@ -2290,7 +2343,7 @@ namespace SoloEditor.UI
             _txtBlurStart.Text = TimeFormat.Invariant(bl.StartSec);
             _txtBlurEnd.Text = TimeFormat.Invariant(bl.EndSec);
             if (_overlayWindow != null) _overlayWindow.SelectedItemId = bl.Id;
-            _timeline.SetSelectedLayer(bl.Id);
+            if (!_syncingInspector) _timeline.SetSelectedLayer(bl.Id);
             _updatingEffectUi = false;
             RefreshOverlayNow();
         }
@@ -2305,7 +2358,7 @@ namespace SoloEditor.UI
             double s, e;
             if (double.TryParse(_txtBlurStart.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out s)) bl.StartSec = Math.Max(0, s);
             if (double.TryParse(_txtBlurEnd.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out e)) bl.EndSec = Math.Max(bl.StartSec, e);
-            _lstBlurs.Items[idx] = bl.DisplayLabel;
+            ((ListBoxItem)_lstBlurs.Items[idx]).Content = bl.DisplayLabel;
             _timeline.Redraw();
             RefreshOverlayNow();
         }
@@ -2316,6 +2369,7 @@ namespace SoloEditor.UI
             _project.RecalculateClipLayout();
 
             int selC = _lstClips != null ? _lstClips.SelectedIndex : -1;
+            _syncingInspector = true;
             int selT = _lstTexts.SelectedIndex;
             int selI = _lstImages.SelectedIndex;
             int selB = _lstBlurs.SelectedIndex;
@@ -2346,19 +2400,22 @@ namespace SoloEditor.UI
             }
 
             _lstTexts.Items.Clear();
-            foreach (var t in _project.Texts) _lstTexts.Items.Add(t.DisplayLabel);
+            foreach (var t in _project.Texts) _lstTexts.Items.Add(new ListBoxItem { Content = t.DisplayLabel });
             if (selT >= 0 && selT < _lstTexts.Items.Count) _lstTexts.SelectedIndex = selT;
 
             _lstImages.Items.Clear();
-            foreach (var im in _project.Images) _lstImages.Items.Add(im.DisplayLabel);
+            foreach (var im in _project.Images) _lstImages.Items.Add(new ListBoxItem { Content = im.DisplayLabel });
             if (selI >= 0 && selI < _lstImages.Items.Count) _lstImages.SelectedIndex = selI;
 
             _lstBlurs.Items.Clear();
-            foreach (var bl in _project.Blurs) _lstBlurs.Items.Add(bl.DisplayLabel);
+            foreach (var bl in _project.Blurs) _lstBlurs.Items.Add(new ListBoxItem { Content = bl.DisplayLabel });
             if (selB >= 0 && selB < _lstBlurs.Items.Count) _lstBlurs.SelectedIndex = selB;
 
             _lstMutes.Items.Clear();
             foreach (var mu in _project.AudioMutes) _lstMutes.Items.Add(mu.DisplayLabel);
+            _syncingInspector = false;
+            _timeline.PruneSelection();
+            RefreshLayerProperties();
 
             _timeline.Redraw();
             RefreshProjectBin();
@@ -2379,6 +2436,7 @@ namespace SoloEditor.UI
                 Speed = 1.0,
                 ScalePercent = 100.0
             });
+            _project.Source.AudioTracks.RemoveAll(t => t.ImportedOriginal != null);
             foreach (var tr in _project.Source.AudioTracks)
             {
                 tr.Included = true;
@@ -2403,7 +2461,7 @@ namespace SoloEditor.UI
             _project.Color = new ColorSettings();
             _project.RecalculateClipLayout();
             PopulateAudioTracksUi();
-            if (_mpv != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+            if (_mpv != null) ApplyPreviewAudio();
             _updatingEffectUi = true;
             _chkCropEnable.IsChecked = false;
             _cmbRotate.SelectedIndex = 0;
@@ -2423,6 +2481,89 @@ namespace SoloEditor.UI
             SeekTimelineTo(0);
         }
 
+        private void OpenCompositionSettings()
+        {
+            if (_project == null || _isSaving) return;
+            var dialog = new Window
+            {
+                Title = "Composition",
+                Owner = this,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Width = 380,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize
+            };
+            dialog.SetResourceReference(BackgroundProperty, "BgWindowBrush");
+            var form = new StackPanel { Margin = new Thickness(16) };
+            var duration = AddTimeField(form, "Composition duration", TimeFormat.FormatFull(_project.ComputeRulerDuration()));
+            var start = AddTimeField(form, "Render start", TimeFormat.FormatFull(_project.GetRenderStart()));
+            var end = AddTimeField(form, "Render end", _project.RenderEnd.HasValue ? TimeFormat.FormatFull(_project.GetRenderEnd()) : "");
+            end.ToolTip = "Leave blank to follow the end of the video.";
+            var hint = DarkTheme.MakeLabel("Use seconds or mm:ss.ff. Empty render end follows the video.", true, 11);
+            hint.TextWrapping = TextWrapping.Wrap;
+            hint.Margin = new Thickness(0, 3, 0, 12);
+            form.Children.Add(hint);
+
+            var apply = DarkTheme.MakeButton("Apply", true);
+            apply.IsDefault = true;
+            apply.HorizontalAlignment = HorizontalAlignment.Right;
+            apply.Click += (sender, args) =>
+            {
+                double length, renderStart, renderEnd = 0;
+                bool explicitEnd = !string.IsNullOrWhiteSpace(end.Text);
+                if (!TryReadTime(duration.Text, out length) || length < 1 ||
+                    !TryReadTime(start.Text, out renderStart) ||
+                    (explicitEnd && !TryReadTime(end.Text, out renderEnd)))
+                {
+                    hint.Text = "Enter a valid time. Composition must be at least one second.";
+                    return;
+                }
+
+                double mediaEnd = _project.ComputeTotalOutputDuration();
+                double effectiveEnd = explicitEnd ? renderEnd : mediaEnd;
+                if ((explicitEnd && renderEnd > Math.Max(length, mediaEnd)) || effectiveEnd <= renderStart + 0.01)
+                {
+                    hint.Text = "Render end must follow render start and fit inside the composition.";
+                    return;
+                }
+                PushUndoSnapshot();
+                _project.CompositionDuration = length;
+                _project.RenderStart = renderStart;
+                _project.RenderEnd = explicitEnd ? (double?)renderEnd : null;
+                _timeline.FitZoomToView();
+                RefreshAllLists();
+                dialog.DialogResult = true;
+            };
+            form.Children.Add(apply);
+            dialog.Content = form;
+            dialog.ShowDialog();
+        }
+
+        private static TextBox AddTimeField(StackPanel form, string label, string value)
+        {
+            form.Children.Add(DarkTheme.MakeLabel(label, true, 11));
+            var field = DarkTheme.MakeTextBox(value);
+            field.Margin = new Thickness(0, 4, 0, 9);
+            System.Windows.Automation.AutomationProperties.SetName(field, label);
+            form.Children.Add(field);
+            return field;
+        }
+
+        private static bool TryReadTime(string value, out double seconds)
+        {
+            seconds = 0;
+            string[] parts = value.Trim().Split(':');
+            if (parts.Length > 3) return false;
+            foreach (string part in parts)
+            {
+                double segment;
+                if (!double.TryParse(part, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out segment))
+                    return false;
+                seconds = seconds * 60 + segment;
+            }
+            return !double.IsNaN(seconds) && seconds >= 0 && seconds <= 86400;
+        }
+
         private void OpenExportDialog()
         {
             if (_project == null || _isSaving) return;
@@ -2437,7 +2578,8 @@ namespace SoloEditor.UI
 
             var confirm = MessageBox.Show(
                 this,
-                "Save changes directly onto the original video file?\n(Original audio tracks and names will be preserved. A safe temporary export runs first before replacing.)",
+                "Replace the original video with the rendered range?\n" +
+                TimeFormat.FormatFull(_project.GetRenderStart()) + " – " + TimeFormat.FormatFull(_project.GetRenderEnd()),
                 "Save to Original Clip",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question);
@@ -2456,6 +2598,8 @@ namespace SoloEditor.UI
             var settings = new ExportSettings
             {
                 OutputPath = tmpOut,
+                RenderStart = _project.GetRenderStart(),
+                RenderEnd = _project.GetRenderEnd(),
                 Format = ext,
                 Mode = ExportMode.Auto,
                 VideoQualityMode = VideoQualityMode.Bitrate,
@@ -2490,8 +2634,7 @@ namespace SoloEditor.UI
                     bool retrySwap = false;
                     try
                     {
-                        if (File.Exists(_inputFilePath)) File.Delete(_inputFilePath);
-                        File.Move(tmpOut, _inputFilePath);
+                        File.Replace(tmpOut, _inputFilePath, null);
                         swapErr = null;
                         break;
                     }
@@ -2525,7 +2668,7 @@ namespace SoloEditor.UI
                 if (_mpv != null)
                 {
                     _mpv.LoadFile(_inputFilePath, 0);
-                    _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                    ApplyPreviewAudio();
                 }
                 ExtractAllWaveformsAsync();
 
@@ -2600,25 +2743,25 @@ namespace SoloEditor.UI
                 }
             }
 
-            if (_tabs.SelectedIndex == 1 && _lstTexts.SelectedIndex >= 0 && _lstTexts.SelectedIndex < _project.Texts.Count)
+            if (_tabs.SelectedIndex == TextTab && _lstTexts.SelectedIndex >= 0 && _lstTexts.SelectedIndex < _project.Texts.Count)
             {
                 PushUndoSnapshot();
                 _project.Texts.RemoveAt(_lstTexts.SelectedIndex);
                 RefreshAllLists();
             }
-            else if (_tabs.SelectedIndex == 2 && _lstImages.SelectedIndex >= 0 && _lstImages.SelectedIndex < _project.Images.Count)
+            else if (_tabs.SelectedIndex == ImagesTab && _lstImages.SelectedIndex >= 0 && _lstImages.SelectedIndex < _project.Images.Count)
             {
                 PushUndoSnapshot();
                 _project.Images.RemoveAt(_lstImages.SelectedIndex);
                 RefreshAllLists();
             }
-            else if (_tabs.SelectedIndex == 3 && _lstBlurs.SelectedIndex >= 0 && _lstBlurs.SelectedIndex < _project.Blurs.Count)
+            else if (_tabs.SelectedIndex == EffectsTab && _lstBlurs.SelectedIndex >= 0 && _lstBlurs.SelectedIndex < _project.Blurs.Count)
             {
                 PushUndoSnapshot();
                 _project.Blurs.RemoveAt(_lstBlurs.SelectedIndex);
                 RefreshAllLists();
             }
-            else if (_tabs.SelectedIndex == 0 && _lstClips != null && _lstClips.SelectedIndex >= 0 && _lstClips.SelectedIndex < _project.Clips.Count)
+            else if (_tabs.SelectedIndex == ClipsTab && _lstClips != null && _lstClips.SelectedIndex >= 0 && _lstClips.SelectedIndex < _project.Clips.Count)
             {
                 DeleteClipById(_project.Clips[_lstClips.SelectedIndex].Id);
             }
@@ -2627,14 +2770,16 @@ namespace SoloEditor.UI
         private void ShowShortcutsHelp()
         {
             string msg =
-                "CapCut / After Effects Style Shortcuts:\n\n" +
                 "Space / K        Play / Pause\n" +
                 "J / L            Seek Back 2s / 2x Speed Play\n" +
                 "PageUp / Ctrl+←  Previous Frame\n" +
                 "PageDn / Ctrl+→  Next Frame\n" +
                 "Left / Right     Seek -5s / +5s\n" +
                 "Home / End       Jump to Start / End\n" +
-                "C / Ctrl+Shift+D Split Clip at Playhead\n" +
+                "C / Ctrl+Shift+D Split selected layers, or all if none selected\n" +
+                "Shift+C          Split all layers at playhead\n" +
+                "Ctrl+Click / Ctrl+A Add to selection / select all layers\n" +
+                "Esc              Clear layer selection\n" +
                 "B / N            Trim Active Clip Start / End\n" +
                 "Ctrl+D           Duplicate Selected Clip or Layer\n" +
                 "Delete           Delete Selected Clip or Layer\n" +
@@ -2672,14 +2817,28 @@ namespace SoloEditor.UI
         private void HandleTimelineQuickAction(string cmd)
         {
             if (_project == null || string.IsNullOrEmpty(cmd)) return;
+            if (cmd == "video_track_order")
+            {
+                SeekTimelineTo(_currentTimelineTime);
+                RefreshOverlayNow();
+                return;
+            }
+            const string properties = "layer_properties:";
+            if (cmd.StartsWith(properties, StringComparison.Ordinal))
+            {
+                _timeline.SetSelectedLayer(cmd.Substring(properties.Length));
+                _tabs.SelectedItem = _layerPropertiesTab;
+                RefreshLayerProperties();
+                return;
+            }
             if (cmd == "split") SplitClipAtPlayhead();
             else if (cmd.StartsWith("duplicate_clip:")) DuplicateClipById(cmd.Substring("duplicate_clip:".Length));
             else if (cmd.StartsWith("delete_clip:")) DeleteClipById(cmd.Substring("delete_clip:".Length));
             else if (cmd == "trim_in") TrimClipStartAtPlayhead();
             else if (cmd == "trim_out") TrimClipEndAtPlayhead();
-            else if (cmd == "add_text") { _tabs.SelectedIndex = 1; AddNewTextOverlay(); }
-            else if (cmd == "add_img") { _tabs.SelectedIndex = 2; AddNewImageOverlay(); }
-            else if (cmd == "add_blur") { _tabs.SelectedIndex = 3; AddNewBlurBox(); }
+            else if (cmd == "add_text") { _tabs.SelectedIndex = TextTab; AddNewTextOverlay(); }
+            else if (cmd == "add_img") { _tabs.SelectedIndex = ImagesTab; AddNewImageOverlay(); }
+            else if (cmd == "add_blur") { _tabs.SelectedIndex = EffectsTab; AddNewBlurBox(); }
             else if (cmd == "duplicate") DuplicateSelectedLayer();
             else if (cmd == "delete_selected") DeleteSelectedLayer();
             else if (cmd.StartsWith("restore_audio:"))
@@ -2693,22 +2852,23 @@ namespace SoloEditor.UI
                         if (tr.AudioOrderIndex == rIdx)
                         {
                             tr.Included = true;
-                            tr.Clips = new List<AudioClipItem>
+                            var original = tr.ImportedOriginal;
+                            var restored = new AudioClipItem
                             {
-                                new AudioClipItem
-                                {
-                                    AudioOrderIndex = tr.AudioOrderIndex,
-                                    SourceStart = 0.0,
-                                    SourceEnd = _project.Source.DurationSec,
-                                    TimelineStart = 0.0,
-                                    Speed = 1.0
-                                }
+                                AudioOrderIndex = tr.AudioOrderIndex,
+                                SourceAudioIndex = original == null ? 0 : original.SourceAudioIndex,
+                                SourceFilePath = original == null ? null : original.SourceFilePath,
+                                MediaDuration = original == null ? _project.Source.DurationSec : original.MediaDuration,
+                                SourceEnd = original == null ? _project.Source.DurationSec : original.SourceEnd,
+                                TimelineStart = original == null ? 0 : original.TimelineStart
                             };
+                            tr.Clips = new List<AudioClipItem> { restored };
+                            if (original != null) ExtractImportedWaveformsAsync(_project, original.SourceFilePath, tr.Clips);
                             _timeline.SetSelectedLayer(tr.Clips[0].Id);
                             break;
                         }
                     }
-                    if (_mpv != null) _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                    if (_mpv != null) ApplyPreviewAudio();
                     RefreshAllLists();
                     _lblCutStatus.Text = "Restored audio track to full duration!";
                     _lblCutStatus.Foreground = DarkTheme.Success;
@@ -2738,6 +2898,7 @@ namespace SoloEditor.UI
 
         private void HandleOverlayContextAction(string id, string action)
         {
+            _timeline.SetSelectedLayer(id);
             OnOverlayItemSelected(id);
             if (action == "Scale" || action == "Position" || action == "Opacity")
             {
@@ -2789,6 +2950,7 @@ namespace SoloEditor.UI
                 {
                     var copy = new TextOverlay
                     {
+                        Transform = txt.Transform == null ? null : txt.Transform.Copy(),
                         Text = txt.Text, FontFamily = txt.FontFamily, FontSize = txt.FontSize,
                         ColorHex = txt.ColorHex, OutlineColorHex = txt.OutlineColorHex, OutlineSize = txt.OutlineSize,
                         BgColorHex = txt.BgColorHex, BgOpacity = txt.BgOpacity, Bold = txt.Bold, Italic = txt.Italic,
@@ -2806,6 +2968,7 @@ namespace SoloEditor.UI
                 {
                     var copy = new ImageOverlay
                     {
+                        Transform = im.Transform == null ? null : im.Transform.Copy(),
                         FilePath = im.FilePath, FileName = im.FileName,
                         XNorm = Math.Min(0.85, im.XNorm + 0.04), YNorm = Math.Min(0.85, im.YNorm + 0.04),
                         WidthNorm = im.WidthNorm, HeightNorm = im.HeightNorm, Opacity = im.Opacity,
@@ -2822,6 +2985,7 @@ namespace SoloEditor.UI
                 {
                     var copy = new BlurBox
                     {
+                        Transform = bl.Transform == null ? null : bl.Transform.Copy(),
                         XNorm = Math.Min(0.85, bl.XNorm + 0.04), YNorm = Math.Min(0.85, bl.YNorm + 0.04),
                         WidthNorm = bl.WidthNorm, HeightNorm = bl.HeightNorm, StartSec = bl.StartSec, EndSec = bl.EndSec,
                         Strength = bl.Strength
@@ -2840,9 +3004,8 @@ namespace SoloEditor.UI
                 return;
             }
 
-            _timeline.SelectedIds.Clear();
-            foreach (var nid in newSelected) _timeline.SelectedIds.Add(nid);
-            if (newSelected.Count > 0) _timeline.SetSelectedLayer(newSelected[0]);
+            _timeline.SetSelectedLayer(newSelected.FirstOrDefault());
+            _timeline.SelectedIds.UnionWith(newSelected);
             RefreshAllLists();
             _lblCutStatus.Text = string.Format("Duplicated {0} item(s)! (Ctrl+Z to Undo)", dupCount);
             _lblCutStatus.Foreground = DarkTheme.Success;
@@ -2921,7 +3084,7 @@ namespace SoloEditor.UI
             }
         }
 
-        private async Task HandleDroppedFilesAsync(string[] files, Point? dropNormPos)
+        private async Task HandleDroppedFilesAsync(string[] files, Point? dropNormPos, bool stackVideo = false, double? dropTime = null)
         {
             if (files == null || files.Length == 0 || _isSaving) return;
 
@@ -2972,12 +3135,11 @@ namespace SoloEditor.UI
                     if (_overlayWindow != null) _overlayWindow.SelectedItemId = img.Id;
                     _timeline.SetSelectedLayer(img.Id);
                 }
-                _tabs.SelectedIndex = 2;
+                _tabs.SelectedIndex = ImagesTab;
                 RefreshAllLists();
                 _lstImages.SelectedIndex = _project.Images.Count - 1;
                 _lblCutStatus.Text = string.Format("Added {0} image overlay(s) via Drag & Drop!", droppedImages.Count);
                 _lblCutStatus.Foreground = DarkTheme.Success;
-                return;
             }
 
             if (droppedMedia.Count > 0)
@@ -2988,14 +3150,15 @@ namespace SoloEditor.UI
                     await LoadNewClipAsync(droppedMedia[0]);
                     startIdx = 1;
                 }
+                double? at = stackVideo ? (dropTime ?? _currentTimelineTime) : (double?)null;
                 for (int i = startIdx; i < droppedMedia.Count; i++)
                 {
-                    await AppendVideoFileToProjectAsync(droppedMedia[i]);
+                    await AppendVideoFileToProjectAsync(droppedMedia[i], at);
                 }
             }
         }
 
-        private async Task AppendVideoFileToProjectAsync(string newVideoPath)
+        private async Task AppendVideoFileToProjectAsync(string newVideoPath, double? overlayStart = null)
         {
             if (string.IsNullOrEmpty(newVideoPath) || !File.Exists(newVideoPath)) return;
             if (_project == null)
@@ -3004,6 +3167,8 @@ namespace SoloEditor.UI
                 return;
             }
 
+            await _mediaImports.WaitAsync();
+            var project = _project;
             try
             {
                 _lblCutStatus.Text = "Probing video: " + Path.GetFileName(newVideoPath) + "...";
@@ -3017,100 +3182,106 @@ namespace SoloEditor.UI
                     return;
                 }
 
+                if (_project != project || project == null) return;
                 PushUndoSnapshot();
 
-                double insertStart = _project.Clips.Count > 0 ? _project.Clips[_project.Clips.Count - 1].TimelineEnd : 0.0;
+                double insertStart = overlayStart ?? (_project.Clips.Count > 0 ? _project.Clips.Max(c => c.TimelineEnd) : 0.0);
+                int videoTrack = _project.Clips.Select(c => c.VideoTrack)
+                    .Concat(_project.Source.AudioTracks.Select(t => t.VideoTrack))
+                    .DefaultIfEmpty(-1).Max() + 1;
                 var newClip = new VideoClipItem
                 {
                     SourceFilePath = newVideoPath,
+                    VideoTrack = videoTrack,
+                    MediaDuration = info.DurationSec,
                     SourceStart = 0.0,
                     SourceEnd = info.DurationSec,
                     TimelineStart = insertStart,
                     Speed = 1.0,
                     ScalePercent = 100.0
                 };
-                _project.Clips.Add(newClip);
+                bool hasVideo = info.HasVideo;
+                if (hasVideo) _project.Clips.Add(newClip);
 
                 // Add to Project Bin Assets
                 string fn = Path.GetFileName(newVideoPath);
-                _project.BinAssets.Add(new ProjectBinAsset
+                if (!_project.BinAssets.Any(asset => string.Equals(asset.FilePath, newVideoPath, StringComparison.OrdinalIgnoreCase)))
+                    _project.BinAssets.Add(new ProjectBinAsset
                 {
                     Name = fn,
-                    Kind = "Video",
+                    Kind = hasVideo ? "Video" : "Audio",
                     FilePath = newVideoPath,
                     Details = string.Format("{0}x{1} • {2}", info.Width, info.Height, TimeFormat.FormatShort(info.DurationSec))
                 });
 
-                // Add audio clips to tracks
+                var importedAudio = new List<AudioClipItem>();
                 if (info.AudioTracks != null && info.AudioTracks.Count > 0)
                 {
                     for (int ti = 0; ti < info.AudioTracks.Count; ti++)
                     {
                         var srcTr = info.AudioTracks[ti];
-                        while (_project.Source.AudioTracks.Count <= ti)
+                        var destTr = new AudioTrackInfo
                         {
-                            _project.Source.AudioTracks.Add(new AudioTrackInfo
-                            {
-                                AudioOrderIndex = _project.Source.AudioTracks.Count,
-                                Title = "Audio " + (_project.Source.AudioTracks.Count + 1),
-                                Included = true,
-                                Volume = 1.0,
-                                Clips = new List<AudioClipItem>()
-                            });
-                        }
-                        var destTr = _project.Source.AudioTracks[ti];
-                        if (destTr.Clips == null) destTr.Clips = new List<AudioClipItem>();
+                            AudioOrderIndex = _project.Source.AudioTracks.Count,
+                            VideoTrack = videoTrack,
+                            Title = string.IsNullOrWhiteSpace(srcTr.Title) ? "Audio " + (ti + 1) : srcTr.Title,
+                            Included = true,
+                            Volume = 1.0
+                        };
+                        _project.Source.AudioTracks.Add(destTr);
                         var aclip = new AudioClipItem
                         {
                             AudioOrderIndex = destTr.AudioOrderIndex,
                             SourceFilePath = newVideoPath,
+                            SourceAudioIndex = ti,
+                            MediaDuration = info.DurationSec,
                             SourceStart = 0.0,
                             SourceEnd = info.DurationSec,
                             TimelineStart = insertStart,
                             Speed = 1.0
                         };
+                        destTr.ImportedOriginal = new AudioClipItem
+                            {
+                                AudioOrderIndex = aclip.AudioOrderIndex,
+                                SourceAudioIndex = ti,
+                                SourceFilePath = newVideoPath,
+                                MediaDuration = info.DurationSec,
+                                SourceEnd = info.DurationSec,
+                                TimelineStart = insertStart
+                        };
                         destTr.Clips.Add(aclip);
+                        importedAudio.Add(aclip);
                     }
                 }
 
                 _project.RecalculateClipLayout();
-                _timeline.SetProject(_project);
-                _timeline.SetSelectedLayer(newClip.Id);
+                _timeline.SetSelectedLayer(hasVideo ? newClip.Id : importedAudio.Select(c => c.Id).FirstOrDefault());
                 RefreshAllLists();
                 RefreshProjectBin();
                 PopulateAudioTracksUi();
 
-                // Extract waveform for this new clip in background
-                Task.Run(async () =>
-                {
-                    try
-                    {
-                        var peaks = await WaveformService.ExtractTrackPeaksAsync(newVideoPath, 0, 4000);
-                        if (peaks != null && peaks.Length > 0)
-                        {
-                            Dispatcher.Invoke(new Action(() =>
-                            {
-                                newClip.WaveformPeaks = peaks;
-                                if (_project.Source.AudioTracks.Count > 0 &&
-                                    _project.Source.AudioTracks[0].Clips != null &&
-                                    _project.Source.AudioTracks[0].Clips.Count > 0)
-                                {
-                                    var lastAc = _project.Source.AudioTracks[0].Clips.FirstOrDefault(c => c.SourceFilePath == newVideoPath);
-                                    if (lastAc != null) lastAc.WaveformPeaks = peaks;
-                                }
-                                if (_timeline != null) _timeline.Redraw();
-                            }));
-                        }
-                    }
-                    catch { }
-                });
-
+                ExtractImportedWaveformsAsync(project, newVideoPath, importedAudio);
+                if (overlayStart.HasValue) SeekTimelineTo(insertStart);
                 _lblCutStatus.Text = string.Format("Added '{0}' to Timeline ({1} clips total)!", fn, _project.Clips.Count);
                 _lblCutStatus.Foreground = DarkTheme.Success;
             }
             catch (Exception ex)
             {
                 MessageBox.Show(this, "Failed to add video file:\n" + ex.Message, "Add Video Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally { _mediaImports.Release(); }
+        }
+
+        private async void ExtractImportedWaveformsAsync(EditorProject project, string file, List<AudioClipItem> clips)
+        {
+            foreach (var clip in clips)
+            {
+                var peaks = await WaveformService.ExtractTrackPeaksAsync(file, clip.SourceAudioIndex, 4000);
+                if (_project != project) return;
+                foreach (var part in project.Source.AudioTracks.SelectMany(t => t.Clips))
+                    if (part.SourceFilePath == file && part.SourceAudioIndex == clip.SourceAudioIndex)
+                        part.WaveformPeaks = peaks;
+                _timeline.Redraw();
             }
         }
 
@@ -3146,7 +3317,7 @@ namespace SoloEditor.UI
                 {
                     _mpv.LoadFile(newPath, 0);
                     _currentLoadedMpvFile = newPath;
-                    _mpv.ApplyMultiTrackAudio(_project.Source.AudioTracks);
+                    ApplyPreviewAudio();
                 }
                 _lastMpvTime = 0;
                 RefreshTimeLabel();
@@ -3167,7 +3338,17 @@ namespace SoloEditor.UI
             bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
             bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
 
-            if (ctrl && e.Key == Key.Z)
+            if (e.Key == Key.Escape)
+            {
+                ClearTimelineSelection();
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.A)
+            {
+                _timeline.SelectAllLayers();
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.Z)
             {
                 if (shift) Redo();
                 else Undo();
@@ -3200,7 +3381,7 @@ namespace SoloEditor.UI
             }
             else if (!ctrl && e.Key == Key.C)
             {
-                SplitClipAtPlayhead();
+                SplitAtPlayhead(shift);
                 e.Handled = true;
             }
             else if (!ctrl && e.Key == Key.S)
@@ -3235,13 +3416,13 @@ namespace SoloEditor.UI
             }
             else if (ctrl && e.Key == Key.T)
             {
-                _tabs.SelectedIndex = 1;
+                _tabs.SelectedIndex = TextTab;
                 AddNewTextOverlay();
                 e.Handled = true;
             }
             else if (ctrl && e.Key == Key.I)
             {
-                _tabs.SelectedIndex = 2;
+                _tabs.SelectedIndex = ImagesTab;
                 AddNewImageOverlay();
                 e.Handled = true;
             }

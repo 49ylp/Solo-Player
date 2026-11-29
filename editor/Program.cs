@@ -47,7 +47,6 @@ namespace SoloEditor
             }
 
             var app = new Application();
-            DarkTheme.ApplyStudioTheme(DarkTheme.LoadSavedTheme(), false);
             ApplySoloGlassTheme(app);
             var win = new MainWindow(filePath, startAt);
             app.Run(win);
@@ -147,6 +146,22 @@ namespace SoloEditor
         </Setter>
     </Style>
 
+    <Style x:Key=""ToolTabsStyle"" TargetType=""TabControl"">
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""TabControl"">
+                    <DockPanel KeyboardNavigation.TabNavigation=""Local"">
+                        <Border DockPanel.Dock=""Top"" Padding=""8,5,8,8""
+                                BorderBrush=""{DynamicResource BorderBrushRes}"" BorderThickness=""0,0,0,1"">
+                            <UniformGrid Columns=""4"" IsItemsHost=""True"" KeyboardNavigation.TabNavigation=""Once""/>
+                        </Border>
+                        <ContentPresenter x:Name=""PART_SelectedContentHost"" ContentSource=""SelectedContent""/>
+                    </DockPanel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- TabItem -->
     <Style TargetType=""TabItem"">
         <Setter Property=""Foreground"" Value=""{DynamicResource TextMutedBrush}""/>
@@ -155,7 +170,7 @@ namespace SoloEditor
         <Setter Property=""Template"">
             <Setter.Value>
                 <ControlTemplate TargetType=""TabItem"">
-                    <Border x:Name=""bd"" Background=""Transparent"" CornerRadius=""6"" Padding=""10,5"" Margin=""2,2,2,4"">
+                    <Border x:Name=""bd"" Background=""Transparent"" CornerRadius=""8"" Padding=""5,7"" Margin=""2,3,2,1"">
                         <ContentPresenter ContentSource=""Header"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -164,8 +179,8 @@ namespace SoloEditor
                             <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimaryBrush}""/>
                         </Trigger>
                         <Trigger Property=""IsSelected"" Value=""True"">
-                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
-                            <Setter Property=""Foreground"" Value=""#FFFFFF""/>
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource SelectedToolBrush}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource AccentLightBrush}""/>
                             <Setter Property=""FontWeight"" Value=""SemiBold""/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -273,7 +288,7 @@ namespace SoloEditor
             <Setter.Value>
                 <ControlTemplate TargetType=""ListBoxItem"">
                     <Border x:Name=""bd"" Background=""Transparent"" CornerRadius=""5"" Padding=""{TemplateBinding Padding}"">
-                        <ContentPresenter/>
+                        <ContentPresenter HorizontalAlignment=""{TemplateBinding HorizontalContentAlignment}""/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property=""IsMouseOver"" Value=""True"">
@@ -342,9 +357,11 @@ namespace SoloEditor
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
-                        <ContentPresenter IsHitTestVisible=""False"" Content=""{TemplateBinding SelectionBoxItem}""
+                        <ContentPresenter x:Name=""SelectionDisplay"" IsHitTestVisible=""False"" Content=""{TemplateBinding SelectionBoxItem}""
                                           ContentTemplate=""{TemplateBinding SelectionBoxItemTemplate}""
                                           Margin=""9,4,24,4"" VerticalAlignment=""Center"" HorizontalAlignment=""Left""/>
+                        <TextBox x:Name=""PART_EditableTextBox"" Margin=""3,1,24,1"" Padding=""6,3""
+                                 BorderThickness=""0"" Background=""Transparent"" Visibility=""Hidden""/>
                         <Popup x:Name=""PART_Popup"" Placement=""Bottom"" IsOpen=""{TemplateBinding IsDropDownOpen}""
                                AllowsTransparency=""True"" Focusable=""False"" PopupAnimation=""Fade"">
                             <Border MinWidth=""{TemplateBinding ActualWidth}"" MaxHeight=""240"" Margin=""0,3,0,0""
@@ -355,6 +372,12 @@ namespace SoloEditor
                             </Border>
                         </Popup>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsEditable"" Value=""True"">
+                            <Setter TargetName=""SelectionDisplay"" Property=""Visibility"" Value=""Hidden""/>
+                            <Setter TargetName=""PART_EditableTextBox"" Property=""Visibility"" Value=""Visible""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -374,39 +397,54 @@ namespace SoloEditor
         </Setter>
     </Style>
 
-    <!-- ScrollBar -->
     <Style TargetType=""ScrollBar"">
-        <Setter Property=""Width"" Value=""7""/>
-        <Setter Property=""MinWidth"" Value=""7""/>
+        <Setter Property=""Width"" Value=""10""/>
         <Setter Property=""Background"" Value=""Transparent""/>
         <Setter Property=""Template"">
             <Setter.Value>
                 <ControlTemplate TargetType=""ScrollBar"">
-                    <Track x:Name=""PART_Track"" IsDirectionReversed=""True"">
-                        <Track.Thumb>
-                            <Thumb>
-                                <Thumb.Template>
-                                    <ControlTemplate TargetType=""Thumb"">
-                                        <Border x:Name=""tb"" Background=""{DynamicResource BorderGlowBrush}"" CornerRadius=""3"" Margin=""1""/>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property=""IsMouseOver"" Value=""True"">
-                                                <Setter TargetName=""tb"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Thumb.Template>
-                            </Thumb>
-                        </Track.Thumb>
-                    </Track>
+                    <Grid Background=""Transparent"">
+                        <Track x:Name=""PART_Track"" Orientation=""{TemplateBinding Orientation}"" IsDirectionReversed=""True"">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType=""Thumb"">
+                                            <Border x:Name=""thumb"" Background=""{DynamicResource BorderGlowBrush}"" CornerRadius=""4"" Margin=""2,1""/>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property=""IsMouseOver"" Value=""True"">
+                                                    <Setter TargetName=""thumb"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
+                                                </Trigger>
+                                                <Trigger Property=""IsDragging"" Value=""True"">
+                                                    <Setter TargetName=""thumb"" Property=""Background"" Value=""{DynamicResource AccentLightBrush}""/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""Orientation"" Value=""Horizontal"">
+                            <Setter TargetName=""PART_Track"" Property=""IsDirectionReversed"" Value=""False""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <Trigger Property=""Orientation"" Value=""Horizontal"">
+                <Setter Property=""Width"" Value=""Auto""/>
+                <Setter Property=""Height"" Value=""10""/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
 </ResourceDictionary>";
 
             var dict = (ResourceDictionary)XamlReader.Parse(themeXaml);
             app.Resources.MergedDictionaries.Add(dict);
-            DarkTheme.ApplyStudioTheme(DarkTheme.CurrentTheme, false);
+            DarkTheme.RegisterResources();
+            app.Resources["SelectedToolBrush"] = DarkTheme.BrushFrom("#263B53");
         }
     }
 }

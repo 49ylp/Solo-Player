@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -11,12 +13,13 @@ namespace SoloEditor.UI
 {
     public class TimelineControl : Grid
     {
-        private const double LeftColWidth = 308.0;
-        private const double RulerHeight = 24.0;
-        private const double ZoomBarHeight = 26.0;
-        private const double RowHeight = 32.0;
-        private const double AudioRowHeight = 34.0;
-        private const double DrawerRowHeight = 46.0;
+        private const double LeftColWidth = 258.0;
+        private const double RulerHeight = 45.0;
+        private const double ZoomBarHeight = 32.0;
+        private const double RowHeight = 38.0;
+        private const double AudioRowHeight = 42.0;
+        private Slider _activePropertySlider;
+        private const double PropertyRowHeight = 29.0;
 
         private EditorProject _project;
         private double _currentTimelineTime;
@@ -39,6 +42,16 @@ namespace SoloEditor.UI
         private bool _updatingZoomUi;
 
         private readonly Canvas _rulerCanvas;
+        private readonly Canvas _renderRangeCanvas;
+        private readonly DispatcherTimer _rangeEdgeTimer;
+        private double _rangeDragStartX, _rangeDragStartEnd, _rangeSecondsPerPixel, _rangeAutoExtension;
+        private Point _rangePointer;
+        private const string TrackDragFormat = "SoloEditor.TrackOrder";
+        private readonly HashSet<int> _expandedVideoTracks = new HashSet<int>();
+        private readonly HashSet<string> _expandedProperties = new HashSet<string>();
+        private readonly HashSet<int> _hiddenAudioGroups = new HashSet<int>();
+        private readonly Dictionary<AudioClipItem, double> _linkedAudioStarts = new Dictionary<AudioClipItem, double>();
+        private double _linkedMinDelta, _linkedMaxDelta;
         private readonly StackPanel _layerStack;
         private readonly Canvas _tracksCanvas;
         private readonly ScrollViewer _scrollViewer;
@@ -60,7 +73,13 @@ namespace SoloEditor.UI
         public string ActiveDrawer { get { return _activeDrawer; } }
 
         public event Action<double> SeekRequested;
+        public event Action<double> ScrubRequested;
+        private long _lastScrubTick;
+        private readonly DispatcherTimer _resizeRedraw;
+        private readonly Polygon _playheadHead;
+        private readonly Line _playheadLine;
         public event Action<string> LayerSelected;
+        public event Action LayerPreviewChanged;
         public event Action LayersModified;
         public event Action AudioMixChanged;
         public event Action BeforeEditMutation;
@@ -102,7 +121,7 @@ namespace SoloEditor.UI
                 {
                     Children =
                     {
-                        DarkTheme.MakeLabel("Tracks & Layers (C=Split  S/P/T/R=Transform)", true, 9.8, true)
+                        DarkTheme.MakeLabel("Tracks", true, 9.8, true)
                     }
                 }
             };
@@ -112,10 +131,32 @@ namespace SoloEditor.UI
 
             _rulerCanvas = new Canvas { ClipToBounds = true, Cursor = Cursors.Hand };
             _rulerCanvas.SetResourceReference(Panel.BackgroundProperty, "BgHeaderBrush");
+            _renderRangeCanvas = new Canvas { Height = 17, ClipToBounds = true };
+            Canvas.SetTop(_renderRangeCanvas, RulerHeight - 17);
             _rulerCanvas.MouseLeftButtonDown += OnRulerMouseDown;
             _rulerCanvas.MouseMove += OnTimelineMouseMove;
             _rulerCanvas.MouseLeftButtonUp += OnTimelineMouseUp;
-            _rulerCanvas.SizeChanged += (s, e) => Redraw();
+            _resizeRedraw = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(45) };
+            _resizeRedraw.Tick += (s, e) => { _resizeRedraw.Stop(); Redraw(); };
+            _rulerCanvas.SizeChanged += (s, e) => { if (!_resizeRedraw.IsEnabled) _resizeRedraw.Start(); };
+            _rangeEdgeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(160) };
+            _rangeEdgeTimer.Tick += (s, e) =>
+            {
+                if (_dragKind != "render-end" || !_rulerCanvas.IsMouseCaptured ||
+                    Mouse.LeftButton != MouseButtonState.Pressed)
+                {
+                    _rangeEdgeTimer.Stop();
+                    return;
+                }
+                _rangeAutoExtension += Math.Max(0.1, _rangeSecondsPerPixel * 26);
+                UpdateRenderEndDrag(_rangePointer.X);
+            };
+            Unloaded += (s, e) =>
+            {
+                _resizeRedraw.Stop();
+                _rangeEdgeTimer.Stop();
+            };
+            _rulerCanvas.LostMouseCapture += (s, e) => _rangeEdgeTimer.Stop();
             var rulerBorder = new Border
             {
                 BorderThickness = new Thickness(0, 0, 0, 1),
@@ -148,7 +189,12 @@ namespace SoloEditor.UI
             Grid.SetColumn(leftStackBorder, 0);
             bodyGrid.Children.Add(leftStackBorder);
 
-            _tracksCanvas = new Canvas { ClipToBounds = true, Cursor = Cursors.Hand };
+            _tracksCanvas = new Canvas
+            {
+                ClipToBounds = true,
+                Cursor = Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Top
+            };
             _tracksCanvas.SetResourceReference(Panel.BackgroundProperty, "BgWindowBrush");
             _tracksCanvas.MouseLeftButtonDown += OnTracksMouseDown;
             _tracksCanvas.MouseDown += OnTracksAnyMouseDown;
@@ -166,6 +212,10 @@ namespace SoloEditor.UI
             _playheadOverlay = new Canvas { IsHitTestVisible = false, Margin = new Thickness(LeftColWidth, 0, 0, 0), ClipToBounds = true };
             Grid.SetRow(_playheadOverlay, 1);
             Children.Add(_playheadOverlay);
+            _playheadHead = new Polygon { IsHitTestVisible = false, Fill = DarkTheme.AccentLight };
+            _playheadLine = new Line { IsHitTestVisible = false, Stroke = DarkTheme.AccentLight, StrokeThickness = 1.25 };
+            _playheadOverlay.Children.Add(_playheadLine);
+            _playheadOverlay.SizeChanged += (s, e) => _playheadLine.Y2 = e.NewSize.Height;
 
             // Row 2: After Effects Bottom Zoom Slider ([▲  ●─────  ▲▲]) + Horizontal Pan Navigator
             var zoomRowGrid = new Grid();
@@ -181,34 +231,21 @@ namespace SoloEditor.UI
             leftZoomBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrushRes");
             var zoomDock = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
 
-            var btnZoomOut = new Button
-            {
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(4, 2, 4, 2),
-                Cursor = Cursors.Hand,
-                ToolTip = "Zoom Out Timeline (-)",
-                Content = DarkTheme.MakeIconPath(DarkTheme.IconMountainSmall, DarkTheme.TextMuted, 10.5)
-            };
+            var btnZoomOut = MakeZoomButton("−", "Zoom out (−)");
             btnZoomOut.Click += (s, e) => StepZoom(-0.12);
             DockPanel.SetDock(btnZoomOut, Dock.Left);
 
-            _lblZoomInfo = DarkTheme.MakeLabel("Fit", true, 9.5);
-            _lblZoomInfo.VerticalAlignment = VerticalAlignment.Center;
-            _lblZoomInfo.Width = 52;
-            _lblZoomInfo.TextAlignment = TextAlignment.Right;
-            _lblZoomInfo.Margin = new Thickness(4, 0, 0, 0);
+            var btnFit = MakeZoomButton("Fit", "Fit the entire timeline");
+            btnFit.Margin = new Thickness(5, 0, 0, 0);
+            btnFit.Click += (s, e) => FitZoomToView();
+            DockPanel.SetDock(btnFit, Dock.Right);
+
+            _lblZoomInfo = DarkTheme.MakeLabel("All", true, 10);
+            _lblZoomInfo.Width = 43;
+            _lblZoomInfo.TextAlignment = TextAlignment.Center;
             DockPanel.SetDock(_lblZoomInfo, Dock.Right);
 
-            var btnZoomIn = new Button
-            {
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(4, 2, 4, 2),
-                Cursor = Cursors.Hand,
-                ToolTip = "Zoom In to Frames (+)",
-                Content = DarkTheme.MakeIconPath(DarkTheme.IconMountainsBig, DarkTheme.TextMuted, 13.5)
-            };
+            var btnZoomIn = MakeZoomButton("+", "Zoom in (+)");
             btnZoomIn.Click += (s, e) => StepZoom(0.12);
             DockPanel.SetDock(btnZoomIn, Dock.Right);
 
@@ -222,6 +259,7 @@ namespace SoloEditor.UI
             };
 
             zoomDock.Children.Add(btnZoomOut);
+            zoomDock.Children.Add(btnFit);
             zoomDock.Children.Add(_lblZoomInfo);
             zoomDock.Children.Add(btnZoomIn);
             zoomDock.Children.Add(_sldZoom);
@@ -250,16 +288,26 @@ namespace SoloEditor.UI
             PreviewMouseWheel += OnTimelinePreviewMouseWheel;
         }
 
+        private static Button MakeZoomButton(string label, string tooltip)
+        {
+            var button = DarkTheme.MakeButton(label);
+            button.MinWidth = 23;
+            button.Padding = new Thickness(5, 2, 5, 2);
+            button.ToolTip = tooltip;
+            return button;
+        }
+
         public void SetProject(EditorProject project)
         {
             _project = project;
+            _expandedVideoTracks.Clear();
+            _expandedProperties.Clear();
+            _hiddenAudioGroups.Clear();
             _zoomNorm = 0.0;
             _viewStartSec = 0.0;
             _viewDurationSec = 0.0;
-            if (_project != null && _project.Clips.Count > 0 && string.IsNullOrEmpty(_selectedId))
-            {
-                _selectedId = _project.Clips[0].Id;
-            }
+            _selectedId = "";
+            _selectedIds.Clear();
             UpdateZoomSliderAndLabel();
             Redraw();
         }
@@ -267,18 +315,65 @@ namespace SoloEditor.UI
         public void SetSelectedLayer(string id)
         {
             _selectedId = id ?? "";
+            if (string.IsNullOrEmpty(id)) _activeDrawer = "";
             _selectedIds.Clear();
             if (!string.IsNullOrEmpty(id)) _selectedIds.Add(id);
             Redraw();
         }
 
+        private IEnumerable<string> GetLayerIds()
+        {
+            if (_project == null) return Enumerable.Empty<string>();
+            return _project.Clips.Select(c => c.Id)
+                .Concat(_project.Source.AudioTracks.SelectMany(t => t.Clips).Select(c => c.Id))
+                .Concat(_project.Texts.Select(c => c.Id))
+                .Concat(_project.Images.Select(c => c.Id))
+                .Concat(_project.Blurs.Select(c => c.Id))
+                .Concat(_project.AudioMutes.Select(c => c.Id));
+        }
+
+        public void PruneSelection()
+        {
+            _selectedIds.IntersectWith(GetLayerIds());
+            if (!_selectedIds.Contains(_selectedId)) _selectedId = _selectedIds.FirstOrDefault() ?? "";
+        }
+
+        public void SelectAllLayers()
+        {
+            _selectedIds.UnionWith(GetLayerIds());
+            _selectedId = _selectedIds.FirstOrDefault() ?? "";
+            Redraw();
+        }
+
+        public double? GetDropTime(Point point)
+        {
+            if (point.Y < 0 || point.Y > ActualHeight) return null;
+            Point ruler = TranslatePoint(point, _rulerCanvas);
+            if (ruler.X < 0 || ruler.X > _rulerCanvas.ActualWidth) return null;
+            return XToTime(ruler.X);
+        }
+
         public void TogglePropertyDrawer(string propName)
         {
-            if (_project != null && string.IsNullOrEmpty(_selectedId) && _project.Clips.Count > 0)
+            if (_project == null) return;
+            var clip = GetSelectedClip();
+            if (clip == null && string.IsNullOrEmpty(_selectedId))
             {
-                _selectedId = _project.Clips[0].Id;
+                clip = _project.Clips.FirstOrDefault();
+                if (clip != null) SetSelectedLayer(clip.Id);
             }
-            _activeDrawer = (_activeDrawer == propName) ? "" : propName;
+            if (clip != null) _expandedVideoTracks.Add(clip.VideoTrack);
+            string key = _selectedId + ":transform";
+            if (_activeDrawer == propName && _expandedProperties.Contains(key))
+            {
+                _expandedProperties.Remove(key);
+                _activeDrawer = "";
+            }
+            else
+            {
+                _expandedProperties.Add(key);
+                _activeDrawer = propName;
+            }
             Redraw();
         }
 
@@ -387,7 +482,7 @@ namespace SoloEditor.UI
 
             if (_project == null || _zoomNorm <= 0.005)
             {
-                _lblZoomInfo.Text = "Fit";
+                _lblZoomInfo.Text = "All";
             }
             else
             {
@@ -473,6 +568,8 @@ namespace SoloEditor.UI
 
         public void Redraw()
         {
+            if (_activePropertySlider != null && Mouse.LeftButton == MouseButtonState.Pressed) return;
+            _activePropertySlider = null;
             _rulerCanvas.Children.Clear();
             _layerStack.Children.Clear();
             _tracksCanvas.Children.Clear();
@@ -480,7 +577,6 @@ namespace SoloEditor.UI
             double w = _rulerCanvas.ActualWidth;
             if (w < 40 || _project == null) return;
 
-            _project.RecalculateClipLayout();
             double dur = GetTotalTimelineDuration();
             EnsureViewportBounds(dur);
             double vStart = _viewStartSec;
@@ -575,170 +671,143 @@ namespace SoloEditor.UI
             double yCursor = 0;
             int visualIdx = 0;
 
-            // --- ROW: VIDEO CLIPS SEQUENCE (CapCut / NLE Style) ---
-            VideoClipItem selClip = GetSelectedClip();
-            bool anyClipSelected = (selClip != null);
-            string videoHint = string.Format("{0} clip(s) • {1}", _project.Clips.Count, TimeFormat.FormatShort(dur));
-            AddLeftRow(visualIdx, DarkTheme.Accent, "Video Track", videoHint, null, anyClipSelected, true);
-            DrawRowBackground(yCursor, RowHeight, visualIdx, w);
-
-            for (int ci = 0; ci < _project.Clips.Count; ci++)
+            var selectedClip = GetSelectedClip();
+            var videosByTrack = _project.Clips.ToLookup(c => c.VideoTrack);
+            var audioByTrack = _project.OrderedAudioTracks().ToLookup(t => t.VideoTrack);
+            Action<int> drawVideo = key =>
             {
-                var clip = _project.Clips[ci];
-                if (clip.TimelineEnd < vStart || clip.TimelineStart > vEnd) continue;
-
-                double cx1 = TimeToX(clip.TimelineStart);
-                double cx2 = TimeToX(clip.TimelineEnd);
-                double cw = Math.Max(6, cx2 - cx1 - 2);
-                bool isSel = IsSelected(clip.Id);
-
-                var clipBorder = new Border
+                var track = videosByTrack[key];
+                var audio = audioByTrack[key];
+                Button disclosure = null;
+                bool expanded = _expandedVideoTracks.Contains(key);
+                if (audio.Any() || track.Any())
                 {
-                    Width = cw,
-                    Height = RowHeight - 6,
-                    CornerRadius = new CornerRadius(5),
-                    Background = isSel ? DarkTheme.BrushFrom("#38286B") : DarkTheme.BrushFrom("#251E45"),
-                    BorderBrush = isSel ? Brushes.White : DarkTheme.Accent,
-                    BorderThickness = new Thickness(isSel ? 1.8 : 1),
-                    Tag = clip,
-                    Cursor = Cursors.SizeAll
-                };
-                Canvas.SetLeft(clipBorder, cx1);
-                Canvas.SetTop(clipBorder, yCursor + 3);
-                _tracksCanvas.Children.Add(clipBorder);
-
-                // Draw clipped audio waveform inside this clip block
-                float[] cPeaks = clip.WaveformPeaks;
-                if (cPeaks == null && _project.Source.AudioTracks.Count > 0)
-                    cPeaks = _project.Source.AudioTracks[0].WaveformPeaks;
-                if (ShowWaveforms && cPeaks != null && cPeaks.Length > 0)
-                {
-                    DrawClipWaveformSlice(cPeaks, clip,
-                        yCursor + 5, RowHeight - 10, DarkTheme.AccentLight, 0.38);
-                }
-
-                double visLeft = Math.Max(6, cx1 + 6);
-                if (cx2 - visLeft > 32)
-                {
-                    string lblTxt = string.Format("#{0} {1:0.##}x", ci + 1, clip.Speed);
-                    if (clip.ScalePercent > 101) lblTxt += string.Format(" ({0:0}%)", clip.ScalePercent);
-                    var clipLbl = new TextBlock
+                    disclosure = DarkTheme.MakeButton(expanded ? "▾" : "▸");
+                    disclosure.Width = 23;
+                    disclosure.Padding = new Thickness(0, 1, 0, 1);
+                    disclosure.Margin = new Thickness(0, 0, 6, 0);
+                    disclosure.VerticalAlignment = VerticalAlignment.Center;
+                    disclosure.ToolTip = expanded ? "Collapse video and audio properties" : "Expand video and audio properties";
+                    System.Windows.Automation.AutomationProperties.SetName(disclosure, (string)disclosure.ToolTip);
+                    disclosure.Click += (sender, args) =>
                     {
-                        Text = lblTxt,
-                        Foreground = Brushes.White,
-                        FontSize = 10,
-                        FontWeight = FontWeights.SemiBold,
-                        IsHitTestVisible = false
+                        if (!_expandedVideoTracks.Add(key)) _expandedVideoTracks.Remove(key);
+                        Redraw();
                     };
-                    Canvas.SetLeft(clipLbl, visLeft);
-                    Canvas.SetTop(clipLbl, yCursor + 8);
-                    _tracksCanvas.Children.Add(clipLbl);
                 }
-
-                // Visual edge trim grips on selected clip
-                if (isSel && cw > 14)
+                var firstClip = track.FirstOrDefault();
+                string title = firstClip == null ? "Audio group " + (key + 1) :
+                    System.IO.Path.GetFileName(firstClip.SourceFilePath ?? _project.Source.FilePath);
+                AddLeftRow(visualIdx, DarkTheme.VideoStroke, title, audio.Any() ? audio.Count() + " audio" : null,
+                    null, track.Any(c => IsSelected(c.Id)), false, disclosure, key);
+                DrawRowBackground(yCursor, RowHeight, visualIdx, w);
+                foreach (var clip in track)
                 {
-                    AddTrimGrip(cx1 + 1, yCursor + 5, RowHeight - 10);
-                    AddTrimGrip(cx1 + cw - 4, yCursor + 5, RowHeight - 10);
-                }
-            }
+                    if (clip.TimelineEnd < vStart || clip.TimelineStart > vEnd) continue;
 
-            yCursor += RowHeight;
-            visualIdx++;
+                    double cx1 = TimeToX(clip.TimelineStart);
+                    double cx2 = TimeToX(clip.TimelineEnd);
+                    double cw = Math.Max(6, cx2 - cx1 - 2);
+                    bool isSel = IsSelected(clip.Id);
 
-            // Inline AE Transform Drawer under Video Track if a clip is selected
-            if (anyClipSelected && !string.IsNullOrEmpty(_activeDrawer))
-            {
-                AddInlineDrawerForClip(selClip, yCursor, w);
-                yCursor += DrawerRowHeight;
-            }
-
-            // --- ROWS: AUDIO TRACK WAVEFORMS (Selectable, Movable, Trimmable Audio Clips + Bottom-Left Volume Slider!) ---
-            if (_project.Source.AudioTracks.Count > 0)
-            {
-                foreach (var tr in _project.Source.AudioTracks)
-                {
-                    string trTitle = string.IsNullOrWhiteSpace(tr.Title) ? ("Audio " + (tr.AudioOrderIndex + 1)) : tr.Title;
-                    Brush waveColor = tr.AudioOrderIndex % 2 == 0 ? DarkTheme.CyanLayer : DarkTheme.AccentLight;
-                    AddAudioWaveformLeftRow(visualIdx, waveColor, trTitle, tr);
-                    DrawRowBackground(yCursor, AudioRowHeight, visualIdx, w);
-
-                    if (tr.Clips == null || tr.Clips.Count == 0)
+                    var clipBorder = new Border
                     {
-                        var emptyHint = new TextBlock
+                        Width = cw,
+                        Height = RowHeight - 6,
+                        CornerRadius = new CornerRadius(6),
+                        ToolTip = clip.DisplayLabel,
+                        Background = isSel ? DarkTheme.SelectedClipFill : DarkTheme.ClipFill,
+                        BorderBrush = isSel ? DarkTheme.AccentLight : DarkTheme.VideoStroke,
+                        BorderThickness = new Thickness(isSel ? 1.8 : 1),
+                        Tag = clip,
+                        Cursor = Cursors.SizeAll
+                    };
+                    Canvas.SetLeft(clipBorder, cx1);
+                    Canvas.SetTop(clipBorder, yCursor + 3);
+                    _tracksCanvas.Children.Add(clipBorder);
+
+                    double visLeft = Math.Max(6, cx1 + 6);
+                    if (cx2 - visLeft > 32)
+                    {
+                        string lblTxt = System.IO.Path.GetFileName(clip.SourceFilePath ?? _project.Source.FilePath);
+                        if (Math.Abs(clip.Speed - 1) > 0.001) lblTxt += string.Format("  {0:0.##}×", clip.Speed);
+                        if (clip.ScalePercent > 101) lblTxt += string.Format(" ({0:0}%)", clip.ScalePercent);
+                        var clipLbl = new TextBlock
                         {
-                            Text = "(No audio clips on track — right-click to restore)",
-                            Foreground = DarkTheme.TextMuted,
-                            FontSize = 9.5,
+                            Text = lblTxt,
+                            Width = Math.Max(0, cx2 - visLeft - 5),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Foreground = Brushes.White,
+                            FontSize = 10,
+                            FontWeight = FontWeights.SemiBold,
                             IsHitTestVisible = false
                         };
-                        Canvas.SetLeft(emptyHint, 10);
-                        Canvas.SetTop(emptyHint, yCursor + 10);
-                        _tracksCanvas.Children.Add(emptyHint);
+                        Canvas.SetLeft(clipLbl, visLeft);
+                        Canvas.SetTop(clipLbl, yCursor + 8);
+                        _tracksCanvas.Children.Add(clipLbl);
                     }
-                    else
+
+                    // Visual edge trim grips on selected clip
+                    if (isSel && cw > 14)
                     {
-                        foreach (var ac in tr.Clips)
-                        {
-                            if (ac.TimelineEnd < vStart || ac.TimelineStart > vEnd) continue;
-                            double ax1 = TimeToX(ac.TimelineStart);
-                            double ax2 = TimeToX(ac.TimelineEnd);
-                            double aw = Math.Max(6, ax2 - ax1 - 2);
-                            bool aSel = IsSelected(ac.Id);
-
-                            var aBar = new Border
-                            {
-                                Width = aw,
-                                Height = AudioRowHeight - 6,
-                                CornerRadius = new CornerRadius(4),
-                                Background = aSel ? DarkTheme.BrushFrom("#162A44") : DarkTheme.BrushFrom("#0E1525"),
-                                BorderBrush = aSel ? Brushes.White : (tr.Included ? waveColor : DarkTheme.Danger),
-                                BorderThickness = new Thickness(aSel ? 1.6 : 0.9),
-                                Tag = ac,
-                                Cursor = Cursors.SizeAll
-                            };
-                            Canvas.SetLeft(aBar, ax1);
-                            Canvas.SetTop(aBar, yCursor + 3);
-                            _tracksCanvas.Children.Add(aBar);
-
-                            float[] aPeaks = ac.WaveformPeaks ?? tr.WaveformPeaks;
-                            if (ShowWaveforms && aPeaks != null && aPeaks.Length > 0)
-                            {
-                                DrawWaveformSegment(aPeaks, ac.SourceStart, ac.SourceEnd, ac.TimelineStart, ac.TimelineEnd, ac.Speed,
-                                    yCursor + 5, AudioRowHeight - 10, waveColor, tr.Included ? 0.90 : 0.25, tr.Volume);
-                            }
-
-                            if (aSel && aw > 14)
-                            {
-                                AddTrimGrip(ax1 + 1, yCursor + 5, AudioRowHeight - 10);
-                                AddTrimGrip(ax1 + aw - 4, yCursor + 5, AudioRowHeight - 10);
-                            }
-                        }
+                        AddTrimGrip(cx1 + 1, yCursor + 5, RowHeight - 10);
+                        AddTrimGrip(cx1 + cw - 4, yCursor + 5, RowHeight - 10);
                     }
-
-                    foreach (var mu in _project.AudioMutes)
-                    {
-                        if (mu.TargetTrackIndex == -1 || mu.TargetTrackIndex == tr.AudioOrderIndex)
-                        {
-                            double mx1 = TimeToX(mu.StartSec);
-                            double mx2 = TimeToX(mu.EndSec);
-                            if (mx2 > mx1) AddBand(_tracksCanvas, mx1, yCursor + 3, mx2 - mx1, AudioRowHeight - 6, DarkTheme.BrushFrom("#88FB7185"), DarkTheme.Danger, 2);
-                        }
-                    }
-
-                    yCursor += AudioRowHeight;
-                    visualIdx++;
                 }
-            }
 
-            // --- ROWS: OVERLAY & MUTE LAYERS ---
-            for (int i = 0; i < _layerRows.Count; i++)
+                yCursor += RowHeight;
+                visualIdx++;
+                if (expanded)
+                {
+                    var target = selectedClip != null && selectedClip.VideoTrack == key ? selectedClip : firstClip;
+                    if (target != null)
+                        yCursor += AddTransformSection(target.Id, target, yCursor, w);
+                    if (audio.Any())
+                    {
+                        bool showAudio = !_hiddenAudioGroups.Contains(key);
+                        AddPropertySectionHeader("Audio tracks", showAudio, yCursor, w, () =>
+                        {
+                            if (!_hiddenAudioGroups.Add(key)) _hiddenAudioGroups.Remove(key);
+                            Redraw();
+                        });
+                        yCursor += PropertyRowHeight;
+                        if (showAudio)
+                        {
+                            foreach (var audioTrack in audio)
+                            {
+                                DrawAudioTrack(audioTrack, yCursor, visualIdx, w, vStart, vEnd);
+                                yCursor += AudioRowHeight;
+                                visualIdx++;
+                                if (_expandedProperties.Contains("audio:" + audioTrack.AudioOrderIndex))
+                                    yCursor += AddAudioPropertyRows(audioTrack, yCursor, w);
+                            }
+                        }
+                    }
+                }
+            };
+
+            Action<LayerRowRef> drawLayer = layer =>
             {
-                var layer = _layerRows[i];
                 bool isSel = IsSelected(layer.Id);
+                bool transformOpen = _expandedProperties.Contains(layer.Id + ":row") ||
+                    _expandedProperties.Contains(layer.Id + ":transform");
+                Button overlayArrow = null;
+                if (!(layer.Model is AudioMuteRange))
+                {
+                    overlayArrow = MakePropertyArrow(transformOpen, "layer properties", () =>
+                    {
+                        if (transformOpen)
+                        {
+                            _expandedProperties.Remove(layer.Id + ":row");
+                            _expandedProperties.Remove(layer.Id + ":transform");
+                        }
+                        else _expandedProperties.Add(layer.Id + ":row");
+                        Redraw();
+                    });
+                }
                 AddLeftRow(visualIdx, layer.Color, layer.Label,
                     string.Format("{0}-{1}", TimeFormat.FormatShort(layer.StartSec), TimeFormat.FormatShort(layer.EndSec)),
-                    layer, isSel, false);
+                    layer, isSel, false, overlayArrow);
                 DrawRowBackground(yCursor, RowHeight, visualIdx, w);
 
                 double x1 = TimeToX(layer.StartSec);
@@ -764,12 +833,17 @@ namespace SoloEditor.UI
                 yCursor += RowHeight;
                 visualIdx++;
 
-                if (isSel && !string.IsNullOrEmpty(_activeDrawer) && !(layer.Model is AudioMuteRange))
-                {
-                    AddInlineDrawerForOverlay(layer, yCursor, w);
-                    yCursor += DrawerRowHeight;
-                }
+                if (transformOpen && !(layer.Model is AudioMuteRange))
+                    yCursor += AddTransformSection(layer.Id, layer.Model, yCursor, w);
+            };
+            var rowsById = _layerRows.ToDictionary(layer => layer.Id);
+            foreach (string entry in _project.OrderedVisualLayers())
+            {
+                if (entry.StartsWith("v:", StringComparison.Ordinal)) drawVideo(int.Parse(entry.Substring(2)));
+                else drawLayer(rowsById[entry.Substring(2)]);
             }
+            foreach (var extra in _layerRows.Where(layer => layer.Kind == "blur" || layer.Kind == "mute"))
+                drawLayer(extra);
 
             _tracksCanvas.Height = Math.Max(RowHeight * 3, yCursor + 10);
 
@@ -795,298 +869,474 @@ namespace SoloEditor.UI
 
             UpdateZoomSliderAndLabel();
             DrawPanBar();
+            DrawRenderRange();
             DrawPlayheadOnly();
         }
 
-        private void DrawClipWaveformSlice(float[] allPeaks, VideoClipItem clip, double yTop, double height, Brush color, double opacity)
+        private void DrawPropertyKeys(Dictionary<string, List<PropertyKey>> curves, string name,
+            double y, double start, double end, double sourceStart = 0, double speed = 1,
+            IEnumerable<double> additionalTimes = null)
         {
-            double vol = (_project != null && _project.Source.AudioTracks.Count > 0) ? _project.Source.AudioTracks[0].Volume : 1.0;
-            DrawWaveformSegment(allPeaks, clip.SourceStart, clip.SourceEnd, clip.TimelineStart, clip.TimelineEnd, clip.Speed,
-                yTop, height, color, opacity, vol);
+            List<PropertyKey> keys;
+            var times = curves != null && curves.TryGetValue(name, out keys)
+                ? keys.Select(key => key.Time) : Enumerable.Empty<double>();
+            if (additionalTimes != null) times = times.Concat(additionalTimes).Distinct();
+            foreach (double time in times)
+            {
+                double position = start + (time - sourceStart) / speed;
+                if (position >= start - 0.0001 && position < end)
+                    DrawKeyframeMarker(Math.Max(start, position), y + PropertyRowHeight / 2);
+            }
         }
 
-        private void DrawWaveformSegment(float[] allPeaks, double srcStart, double srcEnd, double tlStart, double tlEnd, double speed,
-            double yTop, double height, Brush color, double opacity, double volumeGain)
+        private void DrawKeyframeMarker(double at, double y)
         {
-            double tlDur = tlEnd - tlStart;
-            if (allPeaks == null || allPeaks.Length < 2 || _project == null || _project.Source.DurationSec <= 0 || tlDur <= 0.005)
-                return;
-
-            double vStart = _viewStartSec;
-            double vEnd = vStart + _viewDurationSec;
-            double visStart = Math.Max(tlStart, vStart);
-            double visEnd = Math.Min(tlEnd, vEnd);
-            if (visEnd <= visStart) return;
-
-            double vx1 = TimeToX(visStart) + 1;
-            double vx2 = TimeToX(visEnd) - 1;
-            double width = vx2 - vx1;
-            if (width < 2) return;
-
-            double srcVisStart = srcStart + (visStart - tlStart) * speed;
-            double srcVisEnd = srcStart + (visEnd - tlStart) * speed;
-            double dur = _project.Source.DurationSec;
-
-            double midY = yTop + height / 2.0;
-            double halfH = Math.Max(1.0, height / 2.0 - 1.0);
-            int pxCols = Math.Max(2, (int)Math.Floor(width / 1.5));
-            double gain = Math.Max(0.0, Math.Min(2.0, volumeGain));
-
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
+            double x = TimeToX(at);
+            if (x < 0 || x > _rulerCanvas.ActualWidth) return;
+            var mark = new Polygon
             {
-                // Center zero-line + sharp pixel-accurate mirrored audio peaks
-                ctx.BeginFigure(new Point(vx1, midY), false, false);
-                ctx.LineTo(new Point(vx2, midY), true, false);
+                Points = new PointCollection(new[] { new Point(x, y - 5), new Point(x + 5, y),
+                    new Point(x, y + 5), new Point(x - 5, y) }),
+                Fill = DarkTheme.AccentLight,
+                ToolTip = "Keyframe " + TimeFormat.FormatFull(at),
+                Cursor = Cursors.Hand
+            };
+            mark.MouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                if (SeekRequested != null) SeekRequested(at);
+                Redraw();
+            };
+            _tracksCanvas.Children.Add(mark);
+        }
 
-                for (int col = 0; col < pxCols; col++)
+        private void DrawRenderRange()
+        {
+            _renderRangeCanvas.Width = _rulerCanvas.ActualWidth;
+            if (!_rulerCanvas.Children.Contains(_renderRangeCanvas)) _rulerCanvas.Children.Add(_renderRangeCanvas);
+            _renderRangeCanvas.Children.Clear();
+            if (_project == null) return;
+
+            double start = _project.GetRenderStart();
+            double end = _project.GetRenderEnd();
+            double x1 = TimeToX(start);
+            double x2 = TimeToX(end);
+            double left = Math.Max(0, x1);
+            double right = Math.Min(_renderRangeCanvas.Width, x2);
+            if (right <= left) return;
+
+            var band = new Border
+            {
+                Width = right - left,
+                Height = 9,
+                CornerRadius = new CornerRadius(3),
+                Background = DarkTheme.SelectedClipFill,
+                ToolTip = "Render range  " + TimeFormat.FormatFull(start) + " – " + TimeFormat.FormatFull(end)
+            };
+            Canvas.SetLeft(band, left);
+            Canvas.SetTop(band, 4);
+            _renderRangeCanvas.Children.Add(band);
+            AddRenderHandle(x1, "render-start", "Render start " + TimeFormat.FormatFull(start));
+            AddRenderHandle(x2, "render-end", "Render end " + TimeFormat.FormatFull(end) + " · Drag right to extend composition");
+        }
+
+        private void AddRenderHandle(double x, string tag, string tooltip)
+        {
+            if (x < 0 || x > _renderRangeCanvas.Width) return;
+            var handle = new Border
+            {
+                Width = 8, Height = 15, CornerRadius = new CornerRadius(3),
+                Background = DarkTheme.AccentLight, Cursor = Cursors.SizeWE, Tag = tag, ToolTip = tooltip
+            };
+            Canvas.SetLeft(handle, Math.Max(0, Math.Min(_renderRangeCanvas.Width - 8, x - 4)));
+            Canvas.SetTop(handle, 1);
+            _renderRangeCanvas.Children.Add(handle);
+        }
+
+        private void DrawAudioTrack(AudioTrackInfo tr, double yCursor, int visualIdx, double w, double vStart, double vEnd)
+        {
+            string trTitle = string.IsNullOrWhiteSpace(tr.Title) ? ("Audio " + (tr.AudioOrderIndex + 1)) : tr.Title;
+            Brush waveColor = DarkTheme.AudioWave;
+            AddAudioWaveformLeftRow(visualIdx, waveColor, trTitle, tr);
+            DrawRowBackground(yCursor, AudioRowHeight, visualIdx, w);
+
+            if (tr.Clips == null || tr.Clips.Count == 0)
+            {
+                var emptyHint = new TextBlock
                 {
-                    double frac0 = col / (double)pxCols;
-                    double frac1 = (col + 1) / (double)pxCols;
-                    double s0 = srcVisStart + frac0 * (srcVisEnd - srcVisStart);
-                    double s1 = srcVisStart + frac1 * (srcVisEnd - srcVisStart);
+                    Text = "(No audio clips on track — right-click to restore)",
+                    Foreground = DarkTheme.TextMuted,
+                    FontSize = 9.5,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(emptyHint, 10);
+                Canvas.SetTop(emptyHint, yCursor + 10);
+                _tracksCanvas.Children.Add(emptyHint);
+            }
+            else
+            {
+                foreach (var ac in tr.Clips)
+                {
+                    if (ac.TimelineEnd < vStart || ac.TimelineStart > vEnd) continue;
+                    double ax1 = TimeToX(ac.TimelineStart);
+                    double ax2 = TimeToX(ac.TimelineEnd);
+                    double aw = Math.Max(6, ax2 - ax1 - 2);
+                    bool aSel = IsSelected(ac.Id);
 
-                    int i0 = Math.Max(0, Math.Min(allPeaks.Length - 1, (int)Math.Floor((s0 / dur) * (allPeaks.Length - 1))));
-                    int i1 = Math.Max(i0, Math.Min(allPeaks.Length - 1, (int)Math.Ceiling((s1 / dur) * (allPeaks.Length - 1))));
-                    float peak = 0f;
-                    for (int k = i0; k <= i1; k++)
+                    var aBar = new Border
                     {
-                        if (allPeaks[k] > peak) peak = allPeaks[k];
+                        Width = aw,
+                        Height = AudioRowHeight - 6,
+                        CornerRadius = new CornerRadius(4),
+                        Background = aSel ? DarkTheme.AudioSelectedFill : DarkTheme.AudioFill,
+                        BorderBrush = aSel ? DarkTheme.AccentLight : DarkTheme.AudioStroke,
+                        BorderThickness = new Thickness(aSel ? 1.6 : 0.9),
+                        Tag = ac,
+                        Cursor = Cursors.SizeAll
+                    };
+                    Canvas.SetLeft(aBar, ax1);
+                    Canvas.SetTop(aBar, yCursor + 3);
+                    _tracksCanvas.Children.Add(aBar);
+
+                    float[] aPeaks = ac.WaveformPeaks ?? (string.IsNullOrEmpty(ac.SourceFilePath) ? tr.WaveformPeaks : null);
+                    if (ShowWaveforms && !ac.HideWaveform && aPeaks != null && aPeaks.Length > 0)
+                    {
+                        DrawWaveformSegment(aPeaks, ac, yCursor + 6, AudioRowHeight - 12, waveColor,
+                            tr.Included && !ac.Muted ? 0.82 : 0.25, tr.Volume * Math.Pow(10, Math.Max(ac.LeftGainDb, ac.RightGainDb) / 20));
                     }
 
-                    double amp = Math.Min(1.0, peak * gain) * halfH;
-                    if (amp >= 0.7)
+                    if (aSel && aw > 14)
                     {
-                        double px = vx1 + (col + 0.5) * (width / pxCols);
-                        ctx.BeginFigure(new Point(px, midY - amp), false, false);
-                        ctx.LineTo(new Point(px, midY + amp), true, false);
+                        AddTrimGrip(ax1 + 1, yCursor + 5, AudioRowHeight - 10);
+                        AddTrimGrip(ax1 + aw - 4, yCursor + 5, AudioRowHeight - 10);
                     }
                 }
             }
-            geo.Freeze();
 
-            _tracksCanvas.Children.Add(new Path
+            foreach (var mu in _project.AudioMutes)
             {
-                Data = geo,
-                Stroke = color,
-                StrokeThickness = 1.25,
-                Opacity = opacity,
-                IsHitTestVisible = false
+                if (mu.TargetTrackIndex == -1 || mu.TargetTrackIndex == tr.AudioOrderIndex)
+                {
+                    double mx1 = TimeToX(mu.StartSec);
+                    double mx2 = TimeToX(mu.EndSec);
+                    if (mx2 > mx1) AddBand(_tracksCanvas, mx1, yCursor + 3, mx2 - mx1, AudioRowHeight - 6, DarkTheme.BrushFrom("#778A98A8"), DarkTheme.Danger, 2);
+                }
+            }
+        }
+
+        private void DrawWaveformSegment(float[] peaks, AudioClipItem clip, double top, double height,
+            Brush color, double opacity, double volume)
+        {
+            double duration = clip.MediaDuration > 0 ? clip.MediaDuration : _project.Source.DurationSec;
+            if (duration <= 0) return;
+            double start = Math.Max(clip.TimelineStart, _viewStartSec);
+            double end = Math.Min(clip.TimelineEnd, _viewStartSec + _viewDurationSec);
+            if (end <= start) return;
+            double left = TimeToX(start) + 2;
+            double right = TimeToX(end) - 2;
+            if (right - left < 2) return;
+
+            int count = Math.Max(2, (int)Math.Ceiling((right - left) / 3));
+            var samples = new double[count + 1];
+            double center = top + height / 2;
+            double gain = Math.Max(0, volume);
+            double halfHeight = height / 2 - 2;
+            for (int i = 0; i <= count; i++)
+            {
+                double source = clip.SourceStart + (start + (end - start) * i / count - clip.TimelineStart) * clip.Speed;
+                int index = Math.Max(0, Math.Min(peaks.Length - 1, (int)(source * peaks.Length / duration)));
+                int radius = Math.Max(1, (int)((end - start) * clip.Speed * peaks.Length / duration / count / 2));
+                double peak = 0;
+                for (int j = Math.Max(0, index - radius); j <= Math.Min(peaks.Length - 1, index + radius); j++)
+                    peak = Math.Max(peak, peaks[j]);
+                samples[i] = Math.Max(0.4, Math.Min(1, peak * gain) * halfHeight);
+            }
+
+            double step = (right - left) / count;
+            var geometry = new StreamGeometry();
+            using (var context = geometry.Open())
+            {
+                context.BeginFigure(new Point(left, center - samples[0]), true, true);
+                for (int i = 1; i <= count; i++)
+                {
+                    double x = left + step * i;
+                    double mid = x - step / 2;
+                    context.BezierTo(new Point(mid, center - samples[i - 1]),
+                        new Point(mid, center - samples[i]), new Point(x, center - samples[i]), true, false);
+                }
+                context.LineTo(new Point(right, center + samples[count]), true, false);
+                for (int i = count - 1; i >= 0; i--)
+                {
+                    double x = left + step * i;
+                    double mid = x + step / 2;
+                    context.BezierTo(new Point(mid, center + samples[i + 1]),
+                        new Point(mid, center + samples[i]), new Point(x, center + samples[i]), true, false);
+                }
+            }
+            geometry.Freeze();
+            _tracksCanvas.Children.Add(new Path { Data = geometry, Fill = color, Opacity = opacity, IsHitTestVisible = false });
+        }
+
+        private Button MakePropertyArrow(bool expanded, string description, Action toggle)
+        {
+            var arrow = DarkTheme.MakeButton(expanded ? "▾" : "▸");
+            arrow.Width = 23;
+            arrow.Padding = new Thickness(0, 1, 0, 1);
+            arrow.Margin = new Thickness(0, 0, 6, 0);
+            arrow.VerticalAlignment = VerticalAlignment.Center;
+            arrow.ToolTip = (expanded ? "Hide " : "Show ") + description;
+            System.Windows.Automation.AutomationProperties.SetName(arrow, (string)arrow.ToolTip);
+            arrow.Click += (s, e) => toggle();
+            return arrow;
+        }
+
+        private void AddPropertySectionHeader(string name, bool expanded, double y, double width, Action toggle)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(MakePropertyArrow(expanded, name, toggle));
+            row.Children.Add(DarkTheme.MakeLabel(name, false, 11, true));
+            AddPropertyRow(row, y, width, 22);
+        }
+
+        private void AddPropertyRow(UIElement child, double y, double width, double indent)
+        {
+            DrawRowBackground(y, PropertyRowHeight, 99, width);
+            _layerStack.Children.Add(new Border
+            {
+                Child = child,
+                Height = PropertyRowHeight,
+                Background = DarkTheme.BgCard,
+                BorderBrush = DarkTheme.BorderBrush,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(indent, 0, 8, 0)
             });
         }
 
-        private void AddInlineDrawerForClip(VideoClipItem clip, double yCursor, double width)
+        private double AddTransformSection(string id, object layer, double y, double width)
         {
-            DrawRowBackground(yCursor, DrawerRowHeight, 99, width);
-            var box = new Border
+            string key = id + ":transform";
+            bool open = _expandedProperties.Contains(key);
+            AddPropertySectionHeader("Transform", open, y, width, () =>
             {
-                Height = DrawerRowHeight,
-                Background = DarkTheme.BgCard,
-                BorderBrush = DarkTheme.Accent,
-                BorderThickness = new Thickness(2, 0, 0, 1),
-                Padding = new Thickness(14, 4, 8, 4)
-            };
+                if (!_expandedProperties.Add(key)) _expandedProperties.Remove(key);
+                Redraw();
+            });
+            if (!open) return PropertyRowHeight;
 
-            var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
-            if (_activeDrawer == "Scale")
+            Func<LayerTransform> current;
+            Action<LayerTransform> save;
+            if (layer is VideoClipItem)
             {
-                var lblVal = DarkTheme.MakeLabel(string.Format("Clip Zoom: {0:0}%", clip.ScalePercent), false, 10.5, true);
-                DockPanel.SetDock(lblVal, Dock.Left);
-                row.Children.Add(lblVal);
-
-                var sld = DarkTheme.MakeSlider(100, 250, clip.ScalePercent, 5);
-                sld.Margin = new Thickness(8, 0, 0, 0);
-                sld.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                sld.ValueChanged += (s, e) =>
-                {
-                    clip.ScalePercent = sld.Value;
-                    lblVal.Text = string.Format("Clip Zoom: {0:0}%", sld.Value);
-                    if (LayersModified != null) LayersModified();
-                };
-                row.Children.Add(sld);
+                var item = (VideoClipItem)layer;
+                current = () => item.Transform;
+                save = t => item.Transform = t;
             }
-            else if (_activeDrawer == "Rotation")
+            else if (layer is ImageOverlay)
             {
-                var st = new StackPanel { Orientation = Orientation.Horizontal };
-                st.Children.Add(DarkTheme.MakeLabel("Rotation:", false, 10.5, true));
-                foreach (int deg in new[] { 0, 90, 180, 270 })
+                var image = (ImageOverlay)layer;
+                current = () => image.Transform;
+                save = t => image.Transform = t;
+            }
+            else if (layer is TextOverlay)
+            {
+                var text = (TextOverlay)layer;
+                current = () => text.Transform;
+                save = t => text.Transform = t;
+            }
+            else
+            {
+                var blur = (BlurBox)layer;
+                current = () => blur.Transform;
+                save = t => blur.Transform = t;
+            }
+
+            var props = current() ?? new LayerTransform();
+            var video = layer as VideoClipItem;
+            var imgLayer = layer as ImageOverlay;
+            double start = video != null ? video.TimelineStart : imgLayer != null ? imgLayer.StartSec :
+                layer is TextOverlay ? ((TextOverlay)layer).StartSec : ((BlurBox)layer).StartSec;
+            double end = video != null ? video.TimelineEnd : imgLayer != null ? imgLayer.EndSec :
+                layer is TextOverlay ? ((TextOverlay)layer).EndSec : ((BlurBox)layer).EndSec;
+            Func<double> clock = () =>
+            {
+                double offset = Math.Max(0, Math.Min(end - start, SnappedPlayhead() - start));
+                return video == null ? offset : video.SourceStart + offset * video.Speed;
+            };
+            int row = 1;
+            double scale = video == null ? 100 : video.ScalePercent;
+            Action<string, string, double, double, double, double, string, Action<double>> add =
+                (label, name, min, max, raw, factor, unit, setter) =>
                 {
-                    int d = deg;
-                    var b = DarkTheme.MakeButton(d + "°", _project.Crop.RotationDeg == d);
-                    b.Padding = new Thickness(6, 2, 6, 2);
-                    b.Margin = new Thickness(6, 0, 0, 0);
-                    b.Click += (s, e) =>
+                    Action<double, bool> update = (value, toggle) =>
                     {
-                        if (BeforeEditMutation != null) BeforeEditMutation();
-                        _project.Crop.RotationDeg = d;
-                        Redraw();
-                        if (LayersModified != null) LayersModified();
+                        if (toggle && (_currentTimelineTime < start || _currentTimelineTime >= end)) return;
+                        if (toggle || KeyframeCurve.Has(props.Keys, name))
+                        {
+                            if (props.Keys == null) props.Keys = new Dictionary<string, List<PropertyKey>>();
+                            KeyframeCurve.Set(props.Keys, name, clock(), value / factor, toggle);
+                        }
+                        else setter(value / factor);
+                        save(props);
+                        if (LayerPreviewChanged != null) LayerPreviewChanged();
                     };
-                    st.Children.Add(b);
-                }
-                row.Children.Add(st);
-            }
-            else
-            {
-                // Speed / Opacity drawer on clip
-                var lbl = DarkTheme.MakeLabel(string.Format("Clip Speed: {0:0.00}x", clip.Speed), false, 10.5, true);
-                DockPanel.SetDock(lbl, Dock.Left);
-                row.Children.Add(lbl);
-                var sld = DarkTheme.MakeSlider(0.25, 4.0, clip.Speed, 0.05);
-                sld.Margin = new Thickness(8, 0, 0, 0);
-                sld.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                sld.ValueChanged += (s, e) =>
-                {
-                    clip.Speed = Math.Round(sld.Value * 20.0) / 20.0;
-                    lbl.Text = string.Format("Clip Speed: {0:0.00}x", clip.Speed);
-                    _project.RecalculateClipLayout();
-                    if (LayersModified != null) LayersModified();
+                    double currentValue = KeyframeCurve.At(props.Keys, name, clock(), raw) * factor;
+                    double rowY = y + row++ * PropertyRowHeight;
+                    AddPropertySlider(label, min, max, currentValue, unit, rowY, width,
+                        v => update(v, false), v => update(v, true), KeyframeCurve.Has(props.Keys, name),
+                        HasKeyAt(props.Keys, name, clock()));
+                    IEnumerable<double> legacyKeys = name == "scale" && video != null && video.ZoomKeys != null
+                        ? video.ZoomKeys.Select(frame => frame.Time) : null;
+                    DrawPropertyKeys(props.Keys, name, rowY, start, end, video == null ? 0 : video.SourceStart,
+                        video == null ? 1 : video.Speed, legacyKeys);
                 };
-                row.Children.Add(sld);
-            }
 
-            box.Child = row;
-            _layerStack.Children.Add(box);
+            add("Anchor X", "anchorX", -100, 200, props.AnchorX, 100, "%", v => props.AnchorX = v);
+            add("Anchor Y", "anchorY", -100, 200, props.AnchorY, 100, "%", v => props.AnchorY = v);
+            add("Position X", "positionX", -100, 100, props.OffsetX, 100, "%", v => props.OffsetX = v);
+            add("Position Y", "positionY", -100, 100, props.OffsetY, 100, "%", v => props.OffsetY = v);
+            add("Scale", "scale", 1, 400, props.UniformScale, scale, "%", v => props.UniformScale = v);
+            add("Scale X", "scaleX", 1, 400, props.ScaleX, 100, "%", v => props.ScaleX = v);
+            add("Scale Y", "scaleY", 1, 400, props.ScaleY, 100, "%", v => props.ScaleY = v);
+            add("Rotation", "rotation", -360, 360, props.Rotation, 1, "°", v => props.Rotation = v);
+            add("Opacity", "opacity", 0, 100, props.Opacity, 100, "%", v => props.Opacity = v);
+            return row * PropertyRowHeight;
         }
 
-        private void AddInlineDrawerForOverlay(LayerRowRef layer, double yCursor, double width)
+        private double SnappedPlayhead()
         {
-            DrawRowBackground(yCursor, DrawerRowHeight, 99, width);
-            var box = new Border
-            {
-                Height = DrawerRowHeight,
-                Background = DarkTheme.BgCard,
-                BorderBrush = layer.Color,
-                BorderThickness = new Thickness(2, 0, 0, 1),
-                Padding = new Thickness(14, 4, 8, 4)
-            };
+            return Math.Round(_currentTimelineTime * GetFps()) / GetFps();
+        }
 
+        private static bool HasKeyAt(Dictionary<string, List<PropertyKey>> curves, string name, double time)
+        {
+            List<PropertyKey> keys;
+            return curves != null && curves.TryGetValue(name, out keys) &&
+                keys.Any(key => Math.Abs(key.Time - time) < 0.0001);
+        }
+
+        private void AddPropertySlider(string name, double min, double max, double value, string unit,
+            double y, double width, Action<double> apply, Action<double> toggleKey = null, bool animated = false, bool keyAtPlayhead = false)
+        {
             var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
-            if (_activeDrawer == "Scale")
+            if (toggleKey != null)
             {
-                double wPct = GetScaleWidthPct(layer.Model);
-                var lbl = DarkTheme.MakeLabel(string.Format("Scale: {0:0}%", wPct), false, 10.5, true);
-                DockPanel.SetDock(lbl, Dock.Left);
-                row.Children.Add(lbl);
-                var sld = DarkTheme.MakeSlider(5, 95, wPct, 1);
-                sld.Margin = new Thickness(8, 0, 0, 0);
-                sld.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                sld.ValueChanged += (s, e) =>
+                var key = DarkTheme.MakeButton(keyAtPlayhead ? "◆" : "◇", animated);
+                key.Width = 19;
+                key.Padding = new Thickness(0, 1, 0, 1);
+                key.Margin = new Thickness(0, 0, 4, 0);
+                key.ToolTip = "Toggle " + name + " keyframe at the playhead";
+                DockPanel.SetDock(key, Dock.Left);
+                row.Children.Add(key);
+                key.Click += (s, e) =>
                 {
-                    SetUniformScale(layer.Model, sld.Value / 100.0);
-                    lbl.Text = string.Format("Scale: {0:0}%", sld.Value);
-                    if (LayersModified != null) LayersModified();
+                    if (BeforeEditMutation != null) BeforeEditMutation();
+                    toggleKey(value);
+                    Redraw();
                 };
-                row.Children.Add(sld);
             }
-            else if (_activeDrawer == "Position")
+            var nameLabel = DarkTheme.MakeLabel(name, true, 10);
+            nameLabel.Width = 60;
+            DockPanel.SetDock(nameLabel, Dock.Left);
+            row.Children.Add(nameLabel);
+
+            var display = DarkTheme.MakeLabel(value.ToString("0.#") + unit, false, 10);
+            display.Width = 36;
+            display.TextAlignment = TextAlignment.Right;
+            DockPanel.SetDock(display, Dock.Right);
+            row.Children.Add(display);
+
+            var slider = DarkTheme.MakeSlider(min, max, value, 1);
+            slider.ToolTip = name;
+            slider.Margin = new Thickness(3, 0, 4, 0);
+            slider.IsMoveToPointEnabled = true;
+            System.Windows.Automation.AutomationProperties.SetName(slider, name);
+            slider.PreviewMouseLeftButtonDown += (s, e) =>
             {
-                var grid = new Grid();
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-                var sx = DarkTheme.MakeSlider(0, 90, GetPosX(layer.Model) * 100.0, 1);
-                sx.ToolTip = "Position X%"; sx.Margin = new Thickness(0, 0, 6, 0);
-                sx.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                sx.ValueChanged += (s, e) => { SetPosX(layer.Model, sx.Value / 100.0); if (LayersModified != null) LayersModified(); };
-
-                var sy = DarkTheme.MakeSlider(0, 90, GetPosY(layer.Model) * 100.0, 1);
-                sy.ToolTip = "Position Y%";
-                sy.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                sy.ValueChanged += (s, e) => { SetPosY(layer.Model, sy.Value / 100.0); if (LayersModified != null) LayersModified(); };
-
-                Grid.SetColumn(sx, 0); Grid.SetColumn(sy, 1);
-                grid.Children.Add(sx); grid.Children.Add(sy);
-                row.Children.Add(grid);
-            }
-            else
+                if (BeforeEditMutation != null) BeforeEditMutation();
+                _activePropertySlider = slider;
+            };
+            slider.PreviewMouseLeftButtonUp += (s, e) =>
             {
-                if (layer.Model is ImageOverlay)
-                {
-                    var im = (ImageOverlay)layer.Model;
-                    var lbl = DarkTheme.MakeLabel(string.Format("Opacity: {0:0}%", im.Opacity * 100), false, 10.5, true);
-                    DockPanel.SetDock(lbl, Dock.Left);
-                    row.Children.Add(lbl);
-                    var sld = DarkTheme.MakeSlider(0.05, 1.0, im.Opacity, 0.05);
-                    sld.Margin = new Thickness(8, 0, 0, 0);
-                    sld.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                    sld.ValueChanged += (s, e) => { im.Opacity = sld.Value; lbl.Text = string.Format("Opacity: {0:0}%", im.Opacity * 100); if (LayersModified != null) LayersModified(); };
-                    row.Children.Add(sld);
-                }
-                else if (layer.Model is TextOverlay)
-                {
-                    var tx = (TextOverlay)layer.Model;
-                    var lbl = DarkTheme.MakeLabel(string.Format("Box Bg: {0:0}%", tx.BgOpacity * 100), false, 10.5, true);
-                    DockPanel.SetDock(lbl, Dock.Left);
-                    row.Children.Add(lbl);
-                    var sld = DarkTheme.MakeSlider(0.0, 1.0, tx.BgOpacity, 0.05);
-                    sld.Margin = new Thickness(8, 0, 0, 0);
-                    sld.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                    sld.ValueChanged += (s, e) => { tx.BgOpacity = sld.Value; lbl.Text = string.Format("Box Bg: {0:0}%", tx.BgOpacity * 100); if (LayersModified != null) LayersModified(); };
-                    row.Children.Add(sld);
-                }
-                else if (layer.Model is BlurBox)
-                {
-                    var bl = (BlurBox)layer.Model;
-                    var lbl = DarkTheme.MakeLabel(string.Format("Blur: x{0}", bl.Strength), false, 10.5, true);
-                    DockPanel.SetDock(lbl, Dock.Left);
-                    row.Children.Add(lbl);
-                    var sld = DarkTheme.MakeSlider(4, 45, bl.Strength, 1);
-                    sld.Margin = new Thickness(8, 0, 0, 0);
-                    sld.PreviewMouseLeftButtonDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
-                    sld.ValueChanged += (s, e) => { bl.Strength = (int)sld.Value; lbl.Text = string.Format("Blur: x{0}", bl.Strength); if (LayersModified != null) LayersModified(); };
-                    row.Children.Add(sld);
-                }
-            }
-
-            box.Child = row;
-            _layerStack.Children.Add(box);
-        }
-
-        private double GetScaleWidthPct(object m)
-        {
-            if (m is ImageOverlay) return ((ImageOverlay)m).WidthNorm * 100.0;
-            if (m is TextOverlay) return ((TextOverlay)m).WidthNorm * 100.0;
-            if (m is BlurBox) return ((BlurBox)m).WidthNorm * 100.0;
-            return 25.0;
-        }
-        private void SetUniformScale(object m, double wNorm)
-        {
-            if (m is ImageOverlay)
+                _activePropertySlider = null;
+                if (animated) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Redraw));
+            };
+            slider.PreviewKeyDown += (s, e) => { if (BeforeEditMutation != null) BeforeEditMutation(); };
+            slider.ValueChanged += (s, e) =>
             {
-                var im = (ImageOverlay)m;
-                double ratio = im.WidthNorm > 0.01 ? (im.HeightNorm / im.WidthNorm) : 1.0;
-                im.WidthNorm = wNorm;
-                im.HeightNorm = Math.Min(0.95, Math.Max(0.04, wNorm * ratio));
-            }
-            else if (m is TextOverlay) { ((TextOverlay)m).WidthNorm = wNorm; }
-            else if (m is BlurBox) { ((BlurBox)m).WidthNorm = wNorm; }
+                double updated = Math.Round(slider.Value, 1);
+                value = updated;
+                display.Text = updated.ToString("0.#") + unit;
+                apply(updated);
+            };
+            row.Children.Add(slider);
+            AddPropertyRow(row, y, width, 34);
         }
-        private double GetPosX(object m)
+
+        private double AddAudioPropertyRows(AudioTrackInfo track, double y, double width)
         {
-            if (m is ImageOverlay) return ((ImageOverlay)m).XNorm;
-            if (m is TextOverlay) return ((TextOverlay)m).XNorm;
-            if (m is BlurBox) return ((BlurBox)m).XNorm;
-            return 0;
-        }
-        private double GetPosY(object m)
-        {
-            if (m is ImageOverlay) return ((ImageOverlay)m).YNorm;
-            if (m is TextOverlay) return ((TextOverlay)m).YNorm;
-            if (m is BlurBox) return ((BlurBox)m).YNorm;
-            return 0;
-        }
-        private void SetPosX(object m, double v)
-        {
-            if (m is ImageOverlay) ((ImageOverlay)m).XNorm = v;
-            else if (m is TextOverlay) ((TextOverlay)m).XNorm = v;
-            else if (m is BlurBox) ((BlurBox)m).XNorm = v;
-        }
-        private void SetPosY(object m, double v)
-        {
-            if (m is ImageOverlay) ((ImageOverlay)m).YNorm = v;
-            else if (m is TextOverlay) ((TextOverlay)m).YNorm = v;
-            else if (m is BlurBox) ((BlurBox)m).YNorm = v;
+            var clip = track.Clips.FirstOrDefault(c => c.Id == _selectedId) ??
+                track.Clips.FirstOrDefault(c => c.TimelineStart <= _currentTimelineTime && c.TimelineEnd > _currentTimelineTime) ??
+                track.Clips.FirstOrDefault();
+            if (clip == null) return 0;
+
+            Func<double> clock = () => clip.SourceStart + Math.Max(0, Math.Min(clip.TimelineDuration,
+                SnappedPlayhead() - clip.TimelineStart)) * clip.Speed;
+            Action<string, string, double, double, Action<double>> add = (label, name, value, offset, assign) =>
+            {
+                Action<double, bool> update = (v, toggle) =>
+                {
+                    if (toggle && (_currentTimelineTime < clip.TimelineStart || _currentTimelineTime >= clip.TimelineEnd)) return;
+                    if (toggle || KeyframeCurve.Has(clip.GainKeys, name))
+                    {
+                        if (clip.GainKeys == null) clip.GainKeys = new Dictionary<string, List<PropertyKey>>();
+                        KeyframeCurve.Set(clip.GainKeys, name, clock(), v, toggle);
+                    }
+                    else assign(v);
+                    if (LayerPreviewChanged != null) LayerPreviewChanged();
+                };
+                AddPropertySlider(label, -80, 24, KeyframeCurve.At(clip.GainKeys, name, clock(), value), " dB",
+                    y + offset, width, v => update(v, false), v => update(v, true),
+                    KeyframeCurve.Has(clip.GainKeys, name), HasKeyAt(clip.GainKeys, name, clock()));
+                DrawPropertyKeys(clip.GainKeys, name, y + offset, clip.TimelineStart, clip.TimelineEnd, clip.SourceStart, clip.Speed);
+            };
+            add("Left gain", "left", clip.LeftGainDb, 0, v => clip.LeftGainDb = v);
+            add("Right gain", "right", clip.RightGainDb, PropertyRowHeight, v => clip.RightGainDb = v);
+            var muteRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var keyMute = DarkTheme.MakeButton(HasKeyAt(clip.GainKeys, "mute", clock()) ? "◆" : "◇", KeyframeCurve.Has(clip.GainKeys, "mute"));
+            keyMute.Padding = new Thickness(3, 1, 3, 1);
+            keyMute.Margin = new Thickness(0, 0, 6, 0);
+            keyMute.ToolTip = "Toggle mute keyframe";
+            var mute = DarkTheme.MakeCheckBox("Mute clip", KeyframeCurve.At(clip.GainKeys, "mute", clock(), clip.Muted ? 1 : 0, true) >= .5);
+            Action<bool> changeMute = toggle =>
+            {
+                if (toggle && (_currentTimelineTime < clip.TimelineStart || _currentTimelineTime >= clip.TimelineEnd)) return;
+                if (BeforeEditMutation != null) BeforeEditMutation();
+                if (toggle || KeyframeCurve.Has(clip.GainKeys, "mute"))
+                {
+                    if (clip.GainKeys == null) clip.GainKeys = new Dictionary<string, List<PropertyKey>>();
+                    KeyframeCurve.Set(clip.GainKeys, "mute", clock(), mute.IsChecked == true ? 1 : 0, toggle);
+                }
+                else clip.Muted = mute.IsChecked == true;
+                if (LayerPreviewChanged != null) LayerPreviewChanged();
+                Redraw();
+            };
+            keyMute.Click += (s, e) => changeMute(true);
+            mute.Click += (s, e) => changeMute(false);
+            muteRow.Children.Add(keyMute);
+            muteRow.Children.Add(mute);
+            double muteY = y + PropertyRowHeight * 2;
+            AddPropertyRow(muteRow, muteY, width, 34);
+            DrawPropertyKeys(clip.GainKeys, "mute", muteY, clip.TimelineStart, clip.TimelineEnd, clip.SourceStart, clip.Speed);
+            var wave = DarkTheme.MakeCheckBox("Waveform", !clip.HideWaveform);
+            wave.VerticalAlignment = VerticalAlignment.Center;
+            wave.Click += (s, e) =>
+            {
+                if (BeforeEditMutation != null) BeforeEditMutation();
+                clip.HideWaveform = wave.IsChecked != true;
+                Redraw();
+            };
+            AddPropertyRow(wave, y + PropertyRowHeight * 3, width, 34);
+            return PropertyRowHeight * 4;
         }
 
         private void AddAudioWaveformLeftRow(int visualIdx, Brush color, string title, AudioTrackInfo track)
@@ -1097,30 +1347,30 @@ namespace SoloEditor.UI
                 Background = visualIdx % 2 == 0 ? DarkTheme.BgPanel : DarkTheme.BgTrackAlt,
                 BorderBrush = DarkTheme.BorderBrush,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(6, 0, 6, 0)
+                Padding = new Thickness(16, 0, 6, 0)
             };
             var dock = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            AddTrackReorderHandle(border, dock, "a:" + track.AudioOrderIndex);
 
-            var dot = new Rectangle { Width = 7, Height = 7, RadiusX = 2, RadiusY = 2, Fill = color, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(dot, Dock.Left);
-            dock.Children.Add(dot);
-
-            // Clickable Mute / Unmute button right in bottom-left track header
-            var btnMute = new Button
+            string key = "audio:" + track.AudioOrderIndex;
+            var arrow = MakePropertyArrow(_expandedProperties.Contains(key), title + " properties", () =>
             {
-                Content = track.Included ? "🔊" : "🔇",
-                Width = 22,
-                Height = 20,
-                Padding = new Thickness(0),
-                Margin = new Thickness(0, 0, 4, 0),
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Foreground = track.Included ? DarkTheme.TextPrimary : DarkTheme.Danger,
-                FontSize = 11,
-                Cursor = Cursors.Hand,
-                ToolTip = "Click to Mute / Unmute this track",
-                VerticalAlignment = VerticalAlignment.Center
-            };
+                if (!_expandedProperties.Add(key)) _expandedProperties.Remove(key);
+                Redraw();
+            });
+            DockPanel.SetDock(arrow, Dock.Left);
+            dock.Children.Add(arrow);
+
+            const string speaker = "M1,5 L4,5 L8,2 L8,14 L4,11 L1,11 Z";
+            const string waves = "M10,5 C13,6 13,10 10,11 L10,9 C11,8 11,8 10,7 Z M12,2 C17,5 17,11 12,14 L12,12 C15,10 15,6 12,4 Z";
+            const string cross = "M10,5 L12.5,7 L15,5 L16,6 L14,8 L16,10 L15,11 L12.5,9 L10,11 L9,10 L11,8 L9,6 Z";
+            var btnMute = DarkTheme.MakeButton("", track.Included, false, speaker + " " + (track.Included ? waves : cross));
+            btnMute.Width = 27;
+            btnMute.Height = 24;
+            btnMute.Padding = new Thickness(2);
+            btnMute.Margin = new Thickness(0, 0, 6, 0);
+            btnMute.ToolTip = (track.Included ? "Mute " : "Unmute ") + title;
+            System.Windows.Automation.AutomationProperties.SetName(btnMute, (string)btnMute.ToolTip);
             btnMute.Click += (s, e) =>
             {
                 e.Handled = true;
@@ -1143,7 +1393,7 @@ namespace SoloEditor.UI
             dock.Children.Add(badge);
 
             var sldVol = DarkTheme.MakeSlider(0.0, 2.0, track.Volume, 0.05);
-            sldVol.Width = 68;
+            sldVol.Width = 46;
             sldVol.Margin = new Thickness(4, 0, 2, 0);
             sldVol.VerticalAlignment = VerticalAlignment.Center;
             sldVol.ToolTip = "Drag to adjust track volume (0% - 200%)";
@@ -1176,6 +1426,7 @@ namespace SoloEditor.UI
             var lbl = new TextBlock
             {
                 Text = title,
+                ToolTip = title,
                 Foreground = track.Included ? DarkTheme.TextPrimary : DarkTheme.TextMuted,
                 FontSize = 11,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1186,9 +1437,10 @@ namespace SoloEditor.UI
             {
                 if (track.Clips != null && track.Clips.Count > 0)
                 {
-                    _selectedId = track.Clips[0].Id;
-                    if (LayerSelected != null) LayerSelected(_selectedId);
-                    Redraw();
+                    var clip = track.Clips.FirstOrDefault(c => c.TimelineStart <= _currentTimelineTime && c.TimelineEnd > _currentTimelineTime) ??
+                        track.Clips[0];
+                    ToggleRowSelection(clip.Id);
+                    e.Handled = true;
                 }
             };
             dock.Children.Add(lbl);
@@ -1198,42 +1450,113 @@ namespace SoloEditor.UI
             _layerStack.Children.Add(border);
         }
 
-        private void DrawPlayheadOnly()
+        private void AddTrackReorderHandle(Border row, DockPanel dock, string token)
         {
-            _playheadOverlay.Children.Clear();
-            var toRemove = new List<UIElement>();
-            foreach (UIElement el in _rulerCanvas.Children)
+            var handle = DarkTheme.MakeLabel("⠿", true, 15);
+            handle.Width = 19;
+            handle.TextAlignment = TextAlignment.Center;
+            handle.Cursor = Cursors.SizeNS;
+            bool audio = token.StartsWith("a:", StringComparison.Ordinal);
+            handle.ToolTip = audio ? "Drag to reorder within this audio group" : "Drag to move this group above or below another group";
+            DockPanel.SetDock(handle, Dock.Right);
+            dock.Children.Add(handle);
+
+            Point down = new Point();
+            bool pressed = false;
+            handle.PreviewMouseLeftButtonDown += (sender, args) =>
             {
-                if (el is Polygon && ((Polygon)el).Tag as string == "PH_HEAD") toRemove.Add(el);
-            }
-            foreach (var r in toRemove) _rulerCanvas.Children.Remove(r);
-
-            double w = _rulerCanvas.ActualWidth;
-            if (_project == null || w < 40) return;
-
-            double px = TimeToX(_currentTimelineTime);
-            if (px < 0 || px > w) return;
-
-            var head = new Polygon
-            {
-                Points = new PointCollection(new[] { new Point(px - 6, 4), new Point(px + 6, 4), new Point(px, 16) }),
-                Fill = DarkTheme.AccentLight,
-                Tag = "PH_HEAD",
-                IsHitTestVisible = false
+                down = args.GetPosition(handle);
+                pressed = handle.CaptureMouse();
+                args.Handled = true;
             };
-            _rulerCanvas.Children.Add(head);
-
-            double h = Math.Max(_scrollViewer.ActualHeight, _tracksCanvas.Height);
-            _playheadOverlay.Children.Add(new Line
+            handle.PreviewMouseLeftButtonUp += (sender, args) =>
             {
-                X1 = px, Y1 = 0, X2 = px, Y2 = h,
-                Stroke = DarkTheme.AccentLight,
-                StrokeThickness = 1.5,
-                IsHitTestVisible = false
-            });
+                pressed = false;
+                handle.ReleaseMouseCapture();
+            };
+            handle.PreviewMouseMove += (sender, args) =>
+            {
+                if (!pressed || args.LeftButton != MouseButtonState.Pressed ||
+                    Math.Abs(args.GetPosition(handle).Y - down.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+                pressed = false;
+                handle.ReleaseMouseCapture();
+                DragDrop.DoDragDrop(handle, new DataObject(TrackDragFormat, token), DragDropEffects.Move);
+            };
+
+            row.AllowDrop = true;
+            Brush originalBackground = row.Background;
+            row.DragLeave += (sender, args) => row.Background = originalBackground;
+            row.DragOver += (sender, args) =>
+            {
+                if (!args.Data.GetDataPresent(TrackDragFormat)) return;
+                string from;
+                bool valid = TryReadTrackDrag(args, token, out from);
+                row.Background = valid ? DarkTheme.SelectedClipFill : originalBackground;
+                args.Effects = valid ? DragDropEffects.Move : DragDropEffects.None;
+                args.Handled = true;
+            };
+            row.Drop += (sender, args) =>
+            {
+                if (!args.Data.GetDataPresent(TrackDragFormat)) return;
+                args.Handled = true;
+                row.Background = originalBackground;
+                string from;
+                if (!TryReadTrackDrag(args, token, out from)) return;
+                bool after = args.GetPosition(row).Y >= row.ActualHeight / 2;
+                if (BeforeEditMutation != null) BeforeEditMutation();
+                bool moved = audio ? _project.MoveTrack(true, int.Parse(from.Substring(2)), int.Parse(token.Substring(2)), after) :
+                    _project.MoveVisualLayer(from, token, after);
+                if (!moved) return;
+                Redraw();
+                if (!audio) FireQuick("video_track_order");
+            };
         }
 
-        private void AddLeftRow(int rowIdx, Brush dotBrush, string title, string timeHint, LayerRowRef layerRef, bool selected, bool isVideoTrack)
+        private bool TryReadTrackDrag(DragEventArgs args, string target, out string from)
+        {
+            from = args.Data.GetData(TrackDragFormat) as string;
+            if (from == null || from == target) return false;
+            bool audio = target.StartsWith("a:", StringComparison.Ordinal);
+            if (audio != from.StartsWith("a:", StringComparison.Ordinal)) return false;
+            int sourceId, targetId;
+            return !audio || (int.TryParse(from.Substring(2), out sourceId) && int.TryParse(target.Substring(2), out targetId) &&
+                _project.CanMoveAudioTrack(sourceId, targetId));
+        }
+
+        private void UpdateRenderEndDrag(double x)
+        {
+            double target = Math.Round(_rangeDragStartEnd + (x - _rangeDragStartX) * _rangeSecondsPerPixel +
+                _rangeAutoExtension, 2);
+            target = Math.Max(_project.GetRenderStart() + 0.05, Math.Min(86400, target));
+            if (target > GetTotalTimelineDuration())
+            {
+                _project.CompositionDuration = target;
+                if (_zoomNorm > 0.001 && target > _viewStartSec + _viewDurationSec)
+                    _viewStartSec = target - _viewDurationSec;
+                _project.RenderEnd = target;
+                Redraw();
+            }
+            else
+            {
+                _project.RenderEnd = target;
+                DrawRenderRange();
+            }
+        }
+
+        private void DrawPlayheadOnly()
+        {
+            double x = TimeToX(_currentTimelineTime);
+            bool visible = _project != null && x >= 0 && x <= _rulerCanvas.ActualWidth;
+            _playheadLine.Visibility = _playheadHead.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (!visible) return;
+            if (!_rulerCanvas.Children.Contains(_playheadHead)) _rulerCanvas.Children.Add(_playheadHead);
+            _playheadHead.Points = new PointCollection(new[] { new Point(x - 5, 2), new Point(x + 5, 2),
+                new Point(x + 5, 9), new Point(x, 14), new Point(x - 5, 9) });
+            _playheadLine.X1 = _playheadLine.X2 = x;
+            _playheadLine.Y2 = _playheadOverlay.ActualHeight;
+        }
+
+        private void AddLeftRow(int rowIdx, Brush dotBrush, string title, string timeHint, LayerRowRef layerRef, bool selected, bool isVideoTrack, Button disclosure = null, int? videoGroup = null)
         {
             var rowBg = selected
                 ? DarkTheme.BgHover
@@ -1250,6 +1573,15 @@ namespace SoloEditor.UI
             };
 
             var dock = new DockPanel();
+            if (videoGroup.HasValue) AddTrackReorderHandle(border, dock, "v:" + videoGroup.Value);
+            else if (layerRef != null && (layerRef.Kind == "image" || layerRef.Kind == "text"))
+                AddTrackReorderHandle(border, dock, (layerRef.Kind == "image" ? "i:" : "t:") + layerRef.Id);
+            if (disclosure != null)
+            {
+                DockPanel.SetDock(disclosure, Dock.Left);
+                dock.Children.Add(disclosure);
+            }
+
             var dot = new Rectangle
             {
                 Width = 8,
@@ -1299,6 +1631,7 @@ namespace SoloEditor.UI
             var nameLbl = new TextBlock
             {
                 Text = title,
+                ToolTip = title,
                 Foreground = selected ? Brushes.White : DarkTheme.TextPrimary,
                 FontSize = 11,
                 FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
@@ -1308,32 +1641,44 @@ namespace SoloEditor.UI
             dock.Children.Add(nameLbl);
 
             border.Child = dock;
-            if (isVideoTrack && _project != null && _project.Clips.Count > 0)
+            if (videoGroup.HasValue)
             {
-                border.MouseLeftButtonDown += (s, e) =>
+                nameLbl.Cursor = Cursors.Hand;
+                nameLbl.MouseLeftButtonDown += (s, e) =>
                 {
-                    if (GetSelectedClip() == null) _selectedId = _project.Clips[0].Id;
-                    if (LayerSelected != null) LayerSelected(_selectedId);
-                    Redraw();
-                };
-                border.MouseRightButtonUp += (s, e) =>
-                {
-                    var sc = GetSelectedClip() ?? _project.Clips[0];
-                    ShowClipContextMenu(sc);
+                    var clips = _project.Clips.Where(c => c.VideoTrack == videoGroup.Value).ToList();
+                    var clip = clips.FirstOrDefault(c => c.Id == _selectedId) ??
+                        clips.FirstOrDefault(c => c.TimelineStart <= _currentTimelineTime && c.TimelineEnd > _currentTimelineTime) ??
+                        clips.FirstOrDefault();
+                    if (clip != null) ToggleRowSelection(clip.Id);
                     e.Handled = true;
                 };
             }
             else if (layerRef != null)
             {
-                border.MouseLeftButtonDown += (s, e) =>
-                {
-                    _selectedId = layerRef.Id;
-                    if (LayerSelected != null) LayerSelected(layerRef.Id);
-                    Redraw();
-                };
+                nameLbl.Cursor = Cursors.Hand;
+                nameLbl.MouseLeftButtonDown += (s, e) => { ToggleRowSelection(layerRef.Id); e.Handled = true; };
                 border.MouseRightButtonUp += (s, e) => { ShowLayerContextMenu(layerRef); e.Handled = true; };
             }
             _layerStack.Children.Add(border);
+        }
+
+        private void ToggleRowSelection(string id)
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                if (!_selectedIds.Add(id)) _selectedIds.Remove(id);
+                _selectedId = _selectedIds.Contains(id) ? id : _selectedIds.FirstOrDefault() ?? "";
+            }
+            else
+            {
+                string next = IsSelected(id) ? "" : id;
+                _selectedIds.Clear();
+                _selectedId = next;
+                if (!string.IsNullOrEmpty(next)) _selectedIds.Add(next);
+            }
+            if (LayerSelected != null) LayerSelected(_selectedId);
+            Redraw();
         }
 
         private void RemoveLayer(LayerRowRef layer)
@@ -1402,9 +1747,24 @@ namespace SoloEditor.UI
         private void OnRulerMouseDown(object sender, MouseButtonEventArgs e)
         {
             if (_project == null) return;
+            var target = e.OriginalSource as FrameworkElement;
+            string tag = target == null ? null : target.Tag as string;
+            if (tag == "render-start" || tag == "render-end")
+            {
+                _dragKind = tag;
+                _dragMoved = false;
+                _rangeDragStartX = e.GetPosition(_rulerCanvas).X;
+                _rangeDragStartEnd = _project.GetRenderEnd();
+                _rangeSecondsPerPixel = _viewDurationSec / Math.Max(1, _rulerCanvas.ActualWidth - 20);
+                _rangeAutoExtension = 0;
+                _rulerCanvas.CaptureMouse();
+                e.Handled = true;
+                return;
+            }
             _dragKind = "scrub";
+            _lastScrubTick = 0;
             double t = XToTime(e.GetPosition(_rulerCanvas).X);
-            if (SeekRequested != null) SeekRequested(t);
+            ScrubTo(t);
             _rulerCanvas.CaptureMouse();
             e.Handled = true;
         }
@@ -1446,6 +1806,12 @@ namespace SoloEditor.UI
                     }
                 }
                 if (LayerSelected != null) LayerSelected(_selectedId);
+                if (isCtrl)
+                {
+                    Redraw();
+                    e.Handled = true;
+                    return;
+                }
 
                 double cx1 = TimeToX(clip.TimelineStart);
                 double cx2 = TimeToX(clip.TimelineEnd);
@@ -1459,6 +1825,11 @@ namespace SoloEditor.UI
                 _origStartSec = clip.SourceStart;
                 _origEndSec = clip.SourceEnd;
                 _origTimelineStart = clip.TimelineStart;
+                _linkedAudioStarts.Clear();
+                _linkedMinDelta = double.NegativeInfinity;
+                _linkedMaxDelta = double.PositiveInfinity;
+                if (_dragKind == "clip_move" && !_expandedVideoTracks.Contains(clip.VideoTrack))
+                    CaptureLinkedAudio(clip);
                 _dragMoved = false;
                 _tracksCanvas.CaptureMouse();
                 Redraw();
@@ -1496,6 +1867,12 @@ namespace SoloEditor.UI
                     }
                 }
                 if (LayerSelected != null) LayerSelected(_selectedId);
+                if (isCtrl)
+                {
+                    Redraw();
+                    e.Handled = true;
+                    return;
+                }
 
                 double ax1 = TimeToX(aclip.TimelineStart);
                 double ax2 = TimeToX(aclip.TimelineEnd);
@@ -1546,6 +1923,12 @@ namespace SoloEditor.UI
                     }
                 }
                 if (LayerSelected != null) LayerSelected(_selectedId);
+                if (isCtrl)
+                {
+                    Redraw();
+                    e.Handled = true;
+                    return;
+                }
 
                 double x1 = TimeToX(lr.StartSec);
                 double x2 = TimeToX(lr.EndSec);
@@ -1565,9 +1948,11 @@ namespace SoloEditor.UI
                 return;
             }
 
+            if (_selectedIds.Count > 0) SetSelectedLayer(null);
             _dragKind = "scrub";
+            _lastScrubTick = 0;
             double t = XToTime(p.X);
-            if (SeekRequested != null) SeekRequested(t);
+            ScrubTo(t);
             _tracksCanvas.CaptureMouse();
             e.Handled = true;
         }
@@ -1644,6 +2029,7 @@ namespace SoloEditor.UI
         private void ShowClipContextMenu(VideoClipItem clip)
         {
             var menu = new ContextMenu();
+            AddMenuItem(menu, "Layer properties", () => FireQuick("layer_properties:" + clip.Id));
             AddMenuItem(menu, "✂ Split Clip at Playhead (C / Ctrl+Shift+D)", () => FireQuick("split"));
             AddMenuItem(menu, "Duplicate This Clip (Ctrl+D)", () => FireQuick("duplicate_clip:" + clip.Id));
             if (_project.Clips.Count > 1)
@@ -1654,7 +2040,7 @@ namespace SoloEditor.UI
             AddMenuItem(menu, "Trim Left Edge to Playhead (B)", () => FireQuick("trim_in"));
             AddMenuItem(menu, "Trim Right Edge to Playhead (N)", () => FireQuick("trim_out"));
             menu.Items.Add(new Separator());
-            AddMenuItem(menu, "Clip Zoom / Scale (S)", () => { _selectedId = clip.Id; TogglePropertyDrawer("Scale"); });
+            AddMenuItem(menu, "Scale (S)", () => { _selectedId = clip.Id; TogglePropertyDrawer("Scale"); });
             AddMenuItem(menu, "Clip Speed (T)", () => { _selectedId = clip.Id; TogglePropertyDrawer("Opacity"); });
             AddMenuItem(menu, "Video Rotation (R)", () => { _selectedId = clip.Id; TogglePropertyDrawer("Rotation"); });
             AddMenuItem(menu, ShowWaveforms ? "Hide Audio Waveforms (L)" : "Show Audio Waveforms (L)", () => { ShowWaveforms = !ShowWaveforms; Redraw(); });
@@ -1684,6 +2070,7 @@ namespace SoloEditor.UI
         private void ShowAudioClipContextMenu(AudioClipItem ac)
         {
             var menu = new ContextMenu();
+            AddMenuItem(menu, "Layer properties", () => FireQuick("layer_properties:" + ac.Id));
             AddMenuItem(menu, "✂ Split Audio Clip at Playhead (C)", () => FireQuick("split"));
             AddMenuItem(menu, "Duplicate Audio Clip (Ctrl+D)", () => FireQuick("duplicate"));
             AddMenuItem(menu, "Delete Audio Clip (Delete)", () => FireQuick("delete_selected"));
@@ -1698,7 +2085,8 @@ namespace SoloEditor.UI
             var menu = new ContextMenu();
             if (!(lr.Model is AudioMuteRange))
             {
-                AddMenuItem(menu, "Transform: Scale (S)", () => { _selectedId = lr.Id; TogglePropertyDrawer("Scale"); });
+                AddMenuItem(menu, "Layer properties", () => FireQuick("layer_properties:" + lr.Id));
+            AddMenuItem(menu, "Transform: Scale (S)", () => { _selectedId = lr.Id; TogglePropertyDrawer("Scale"); });
                 AddMenuItem(menu, "Transform: Position (P)", () => { _selectedId = lr.Id; TogglePropertyDrawer("Position"); });
                 AddMenuItem(menu, lr.Model is BlurBox ? "Blur Strength (T)" : "Transform: Opacity (T)", () => { _selectedId = lr.Id; TogglePropertyDrawer("Opacity"); });
                 menu.Items.Add(new Separator());
@@ -1783,9 +2171,31 @@ namespace SoloEditor.UI
 
             double t = XToTime(p.X);
 
+            if (_dragKind == "render-start" || _dragKind == "render-end")
+            {
+                if (!_dragMoved && BeforeEditMutation != null) BeforeEditMutation();
+                _dragMoved = true;
+                double at = Math.Round(XToTime(e.GetPosition(_rulerCanvas).X), 2);
+                if (_dragKind == "render-start")
+                    _project.RenderStart = Math.Min(at, Math.Max(0, _project.GetRenderEnd() - 0.05));
+                else
+                {
+                    _rangePointer = e.GetPosition(_rulerCanvas);
+                    UpdateRenderEndDrag(_rangePointer.X);
+                    if (_rangePointer.X >= _rulerCanvas.ActualWidth - 7 && _rangePointer.X > _rangeDragStartX + 2)
+                    {
+                        if (!_rangeEdgeTimer.IsEnabled) _rangeEdgeTimer.Start();
+                    }
+                    else _rangeEdgeTimer.Stop();
+                    return;
+                }
+                DrawRenderRange();
+                return;
+            }
+
             if (_dragKind == "scrub")
             {
-                if (SeekRequested != null) SeekRequested(t);
+                ScrubTo(t);
                 return;
             }
 
@@ -1800,13 +2210,14 @@ namespace SoloEditor.UI
             if (_dragTarget is VideoClipItem)
             {
                 var clip = (VideoClipItem)_dragTarget;
-                double dur = _project.Source.DurationSec;
+                double dur = clip.MediaDuration > 0 ? clip.MediaDuration : _project.Source.DurationSec;
                 double deltaTimeline = t - _dragStartTime;
-                int curIdx = _project.Clips.IndexOf(clip);
+                var track = _project.Clips.Where(c => c.VideoTrack == clip.VideoTrack).ToList();
+                int curIdx = track.IndexOf(clip);
 
                 if (_dragKind == "clip_left")
                 {
-                    double minTlStart = curIdx > 0 ? _project.Clips[curIdx - 1].TimelineEnd : 0.0;
+                    double minTlStart = curIdx > 0 ? track[curIdx - 1].TimelineEnd : 0.0;
                     double minDelta = Math.Max(-_origStartSec / clip.Speed, minTlStart - _origTimelineStart);
                     double maxDelta = ((_origEndSec - _origStartSec) - 0.15) / clip.Speed;
                     double clampedDelta = Math.Max(minDelta, Math.Min(maxDelta, deltaTimeline));
@@ -1814,40 +2225,36 @@ namespace SoloEditor.UI
                     clip.SourceStart = _origStartSec + clampedDelta * clip.Speed;
                     _project.RecalculateClipLayout();
                     Redraw();
-                    if (LayersModified != null) LayersModified();
                 }
                 else if (_dragKind == "clip_right")
                 {
                     double origTlEnd = _origTimelineStart + (_origEndSec - _origStartSec) / clip.Speed;
-                    double maxTlEnd = (curIdx >= 0 && curIdx + 1 < _project.Clips.Count)
-                        ? _project.Clips[curIdx + 1].TimelineStart : double.MaxValue;
+                    double maxTlEnd = (curIdx >= 0 && curIdx + 1 < track.Count)
+                        ? track[curIdx + 1].TimelineStart : double.MaxValue;
                     double minDelta = -((_origEndSec - _origStartSec) - 0.15) / clip.Speed;
                     double maxDelta = Math.Min((dur - _origEndSec) / clip.Speed, maxTlEnd - origTlEnd);
                     double clampedDelta = Math.Max(minDelta, Math.Min(maxDelta, deltaTimeline));
                     clip.SourceEnd = _origEndSec + clampedDelta * clip.Speed;
                     _project.RecalculateClipLayout();
                     Redraw();
-                    if (LayersModified != null) LayersModified();
                 }
                 else if (_dragKind == "clip_move")
                 {
                     double newStart = Math.Max(0.0, _origTimelineStart + deltaTimeline);
-                    double minAllowed = (curIdx > 0) ? _project.Clips[curIdx - 1].TimelineEnd : 0.0;
-                    double maxAllowed = (curIdx >= 0 && curIdx + 1 < _project.Clips.Count)
-                        ? (_project.Clips[curIdx + 1].TimelineStart - clip.TimelineDuration)
+                    double minAllowed = (curIdx > 0) ? track[curIdx - 1].TimelineEnd : 0.0;
+                    double maxAllowed = (curIdx >= 0 && curIdx + 1 < track.Count)
+                        ? (track[curIdx + 1].TimelineStart - clip.TimelineDuration)
                         : Math.Max(0.0, GetTotalTimelineDuration() * 1.5);
 
                     bool swapped = false;
-                    if (_project.Clips.Count > 1 && curIdx >= 0)
+                    if (_linkedAudioStarts.Count == 0 && track.Count > 1 && curIdx >= 0)
                     {
                         if (curIdx > 0 && newStart < minAllowed - 0.05)
                         {
-                            var prev = _project.Clips[curIdx - 1];
+                            var prev = track[curIdx - 1];
                             if (t < prev.TimelineStart + prev.TimelineDuration * 0.55)
                             {
                                 double prevOrig = prev.TimelineStart;
-                                _project.Clips.RemoveAt(curIdx);
-                                _project.Clips.Insert(curIdx - 1, clip);
                                 clip.TimelineStart = prevOrig;
                                 prev.TimelineStart = clip.TimelineEnd;
                                 _origTimelineStart = clip.TimelineStart;
@@ -1855,14 +2262,12 @@ namespace SoloEditor.UI
                                 swapped = true;
                             }
                         }
-                        else if (curIdx + 1 < _project.Clips.Count && newStart > maxAllowed + 0.05)
+                        else if (curIdx + 1 < track.Count && newStart > maxAllowed + 0.05)
                         {
-                            var next = _project.Clips[curIdx + 1];
+                            var next = track[curIdx + 1];
                             if (t > next.TimelineStart + next.TimelineDuration * 0.45)
                             {
                                 double nextOrig = next.TimelineStart;
-                                _project.Clips.RemoveAt(curIdx);
-                                _project.Clips.Insert(curIdx + 1, clip);
                                 next.TimelineStart = _origTimelineStart;
                                 clip.TimelineStart = Math.Max(next.TimelineEnd, nextOrig);
                                 _origTimelineStart = clip.TimelineStart;
@@ -1874,11 +2279,14 @@ namespace SoloEditor.UI
 
                     if (!swapped)
                     {
+                        minAllowed = Math.Max(minAllowed, _origTimelineStart + _linkedMinDelta);
+                        maxAllowed = Math.Min(maxAllowed, _origTimelineStart + _linkedMaxDelta);
                         clip.TimelineStart = Math.Max(minAllowed, Math.Min(Math.Max(minAllowed, maxAllowed), newStart));
+                        foreach (var audio in _linkedAudioStarts)
+                            audio.Key.TimelineStart = audio.Value + clip.TimelineStart - _origTimelineStart;
                     }
                     _project.RecalculateClipLayout();
                     Redraw();
-                    if (LayersModified != null) LayersModified();
                 }
             }
             else if (_dragTarget is AudioClipItem)
@@ -1889,7 +2297,7 @@ namespace SoloEditor.UI
                     if (tr.AudioOrderIndex == aclip.AudioOrderIndex) { parentTr = tr; break; }
                 if (parentTr != null && parentTr.Clips != null)
                 {
-                    double dur = _project.Source.DurationSec;
+                    double dur = aclip.MediaDuration > 0 ? aclip.MediaDuration : _project.Source.DurationSec;
                     double deltaTimeline = t - _dragStartTime;
                     int curIdx = parentTr.Clips.IndexOf(aclip);
 
@@ -1923,7 +2331,6 @@ namespace SoloEditor.UI
                     }
                     _project.RecalculateAudioTrackLayout(parentTr);
                     Redraw();
-                    if (LayersModified != null) LayersModified();
                 }
             }
             else if (_dragTarget is LayerRowRef)
@@ -1954,16 +2361,52 @@ namespace SoloEditor.UI
             }
         }
 
+        private void ScrubTo(double time)
+        {
+            UpdateTime(time);
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (now - _lastScrubTick < System.Diagnostics.Stopwatch.Frequency / 18) return;
+            _lastScrubTick = now;
+            if (ScrubRequested != null) ScrubRequested(time);
+        }
+
+        private void CaptureLinkedAudio(VideoClipItem video)
+        {
+            foreach (var track in _project.Source.AudioTracks.Where(t => t.VideoTrack == video.VideoTrack))
+            {
+                var linked = track.Clips.Where(c => c.TimelineEnd > video.TimelineStart + 0.001 &&
+                    c.TimelineStart < video.TimelineEnd - 0.001).ToList();
+                foreach (var clip in linked)
+                {
+                    _linkedAudioStarts.Add(clip, clip.TimelineStart);
+                    _linkedMinDelta = Math.Max(_linkedMinDelta, -clip.TimelineStart);
+                    foreach (var other in track.Clips.Except(linked))
+                    {
+                        if (other.TimelineEnd <= clip.TimelineStart + 0.001)
+                            _linkedMinDelta = Math.Max(_linkedMinDelta, other.TimelineEnd - clip.TimelineStart);
+                        if (other.TimelineStart >= clip.TimelineEnd - 0.001)
+                            _linkedMaxDelta = Math.Min(_linkedMaxDelta, other.TimelineStart - clip.TimelineEnd);
+                    }
+                }
+            }
+        }
+
         private void OnTimelineMouseUp(object sender, MouseButtonEventArgs e)
         {
             if (_dragKind != null)
             {
+                _rangeEdgeTimer.Stop();
+                bool wasScrub = _dragKind == "scrub";
+                if (wasScrub && SeekRequested != null)
+                    SeekRequested(XToTime(e.GetPosition(_rulerCanvas).X));
                 bool wasEdit = (_dragKind != "scrub" && _dragKind != "pan" && _dragMoved);
                 _dragKind = null;
                 _dragTarget = null;
+                _linkedAudioStarts.Clear();
                 if (_rulerCanvas.IsMouseCaptured) _rulerCanvas.ReleaseMouseCapture();
                 if (_tracksCanvas.IsMouseCaptured) _tracksCanvas.ReleaseMouseCapture();
                 if (wasEdit && LayersModified != null) LayersModified();
+                else if (wasScrub && _expandedProperties.Count > 0) Redraw();
             }
         }
 

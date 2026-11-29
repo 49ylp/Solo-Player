@@ -27,8 +27,89 @@ namespace SoloEditor.Models
         public double OutputDuration { get { return Math.Max(0.0, OutputEnd - OutputStart); } }
     }
 
+    public class LayerTransform
+    {
+        public double AnchorX { get; set; }
+        public double AnchorY { get; set; }
+        public double OffsetX { get; set; }
+        public double OffsetY { get; set; }
+        public double UniformScale { get; set; }
+        public double ScaleX { get; set; }
+        public double ScaleY { get; set; }
+        public double Rotation { get; set; }
+        public double Opacity { get; set; }
+
+        public LayerTransform()
+        {
+            AnchorX = AnchorY = 0.5;
+            UniformScale = ScaleX = ScaleY = Opacity = 1;
+        }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool HasEffect
+        {
+            get { return IsAnimated || OffsetX != 0 || OffsetY != 0 || UniformScale != 1 || ScaleX != 1 || ScaleY != 1 || Rotation != 0 || Opacity != 1; }
+        }
+
+        public Dictionary<string, List<PropertyKey>> Keys { get; set; }
+
+        [ScriptIgnore]
+        public bool IsAnimated { get { return Keys != null && Keys.Count > 0; } }
+
+        public LayerTransform At(double time)
+        {
+            if (!IsAnimated) return this;
+            return new LayerTransform
+            {
+                AnchorX = KeyframeCurve.At(Keys, "anchorX", time, AnchorX),
+                AnchorY = KeyframeCurve.At(Keys, "anchorY", time, AnchorY),
+                OffsetX = KeyframeCurve.At(Keys, "positionX", time, OffsetX),
+                OffsetY = KeyframeCurve.At(Keys, "positionY", time, OffsetY),
+                UniformScale = KeyframeCurve.At(Keys, "scale", time, UniformScale),
+                ScaleX = KeyframeCurve.At(Keys, "scaleX", time, ScaleX),
+                ScaleY = KeyframeCurve.At(Keys, "scaleY", time, ScaleY),
+                Rotation = KeyframeCurve.At(Keys, "rotation", time, Rotation),
+                Opacity = KeyframeCurve.At(Keys, "opacity", time, Opacity)
+            };
+        }
+
+        public LayerTransform Copy()
+        {
+            var copy = (LayerTransform)MemberwiseClone();
+            if (Keys != null)
+                copy.Keys = Keys.ToDictionary(pair => pair.Key, pair => pair.Value.Select(k =>
+                    new PropertyKey { Time = k.Time, Value = k.Value }).ToList());
+            return copy;
+        }
+    }
+
+    public class ZoomKeyframe
+    {
+        public double Time { get; set; }
+        public double Percent { get; set; }
+    }
+
     public class VideoClipItem
     {
+        public List<ZoomKeyframe> ZoomKeys { get; set; }
+
+        public double ZoomAt(double timelineTime)
+        {
+            if (ZoomKeys == null || ZoomKeys.Count == 0) return 100;
+            double time = SourceStart + (timelineTime - TimelineStart) * Speed;
+            var left = ZoomKeys[0];
+            if (time <= left.Time) return left.Percent;
+            foreach (var right in ZoomKeys.Skip(1))
+            {
+                if (time <= right.Time)
+                    return left.Percent + (right.Percent - left.Percent) *
+                        (time - left.Time) / Math.Max(0.00001, right.Time - left.Time);
+                left = right;
+            }
+            return left.Percent;
+        }
+
+        public LayerTransform Transform { get; set; }
         public string Id { get; set; }
         public string SourceFilePath { get; set; }
         public float[] WaveformPeaks { get; set; }
@@ -36,6 +117,8 @@ namespace SoloEditor.Models
         public double SourceEnd { get; set; }
         public double Speed { get; set; }
         public double ScalePercent { get; set; }
+        public int VideoTrack { get; set; }
+        public double MediaDuration { get; set; }
         public double TimelineStart { get; set; }
         public double TimelineEnd
         {
@@ -78,6 +161,40 @@ namespace SoloEditor.Models
         public double SourceStart { get; set; }
         public double SourceEnd { get; set; }
         public double Speed { get; set; }
+        public int SourceAudioIndex { get; set; }
+        public double LeftGainDb { get; set; }
+        public double RightGainDb { get; set; }
+        public bool Muted { get; set; }
+        public bool HideWaveform { get; set; }
+
+        public Dictionary<string, List<PropertyKey>> GainKeys { get; set; }
+
+        public Dictionary<string, List<PropertyKey>> CopyGainKeys()
+        {
+            return GainKeys == null ? null : GainKeys.ToDictionary(pair => pair.Key, pair => pair.Value.Select(k =>
+                new PropertyKey { Time = k.Time, Value = k.Value }).ToList());
+        }
+
+        public string GainFilter(bool liveInput = false)
+        {
+            double left = LeftGainDb, right = RightGainDb;
+            bool muted = Muted;
+            if (GainKeys != null && GainKeys.Count > 0)
+            {
+                string time = liveInput ? "t" : "(" + TimeFormat.Invariant(SourceStart) + "+" + TimeFormat.Invariant(Speed) + "*t)";
+                string l = KeyframeCurve.Expression(GainKeys, "left", time, left);
+                string r = KeyframeCurve.Expression(GainKeys, "right", time, right);
+                string m = KeyframeCurve.Expression(GainKeys, "mute", time, muted ? 1 : 0, true);
+                return ",aformat=channel_layouts=stereo,aeval=exprs='val(0)*pow(10," + l + "/20)*(1-" + m +
+                    ")|val(1)*pow(10," + r + "/20)*(1-" + m + ")':channel_layout=stereo";
+            }
+            if (muted) return ",volume=0";
+            if (left == 0 && right == 0) return "";
+            return ",aformat=channel_layouts=stereo,pan=stereo|c0=" +
+                TimeFormat.Invariant(Math.Pow(10, left / 20)) + "*c0|c1=" +
+                TimeFormat.Invariant(Math.Pow(10, right / 20)) + "*c1";
+        }
+        public double MediaDuration { get; set; }
         public double TimelineStart { get; set; }
         public double TimelineEnd
         {
@@ -111,6 +228,7 @@ namespace SoloEditor.Models
 
     public class TextOverlay
     {
+        public LayerTransform Transform { get; set; }
         public string Id { get; set; }
         public string Text { get; set; }
         public string FontFamily { get; set; }
@@ -160,6 +278,7 @@ namespace SoloEditor.Models
 
     public class ImageOverlay
     {
+        public LayerTransform Transform { get; set; }
         public string Id { get; set; }
         public string FilePath { get; set; }
         public string FileName { get; set; }
@@ -189,6 +308,7 @@ namespace SoloEditor.Models
 
     public class BlurBox
     {
+        public LayerTransform Transform { get; set; }
         public string Id { get; set; }
         public double XNorm { get; set; }
         public double YNorm { get; set; }
@@ -249,6 +369,9 @@ namespace SoloEditor.Models
         public double Volume { get; set; }
         public float[] WaveformPeaks { get; set; }
         public List<AudioClipItem> Clips { get; set; }
+        public AudioClipItem ImportedOriginal { get; set; }
+        public string PreviewGainFilter { get; set; }
+        public int VideoTrack { get; set; }
 
         public AudioTrackInfo()
         {
@@ -363,6 +486,19 @@ namespace SoloEditor.Models
     public class ExportSettings
     {
         public string OutputPath { get; set; }
+        public double RenderStart { get; set; }
+        public double? RenderEnd { get; set; }
+
+        public double OutputDuration(EditorProject project)
+        {
+            return Math.Max(0, (RenderEnd ?? project.ComputeTotalOutputDuration()) - RenderStart);
+        }
+
+        public bool HasCustomRange(EditorProject project)
+        {
+            return RenderStart > 0 || (RenderEnd.HasValue &&
+                Math.Abs(RenderEnd.Value - project.ComputeTotalOutputDuration()) > 0.000001);
+        }
         public string Format { get; set; }
         public ExportMode Mode { get; set; }
         public VideoQualityMode VideoQualityMode { get; set; }
@@ -406,11 +542,110 @@ namespace SoloEditor.Models
         public List<double> TrackVolumes { get; set; }
         public List<string> TrackTitles { get; set; }
         public List<List<AudioClipItem>> AudioClipsPerTrack { get; set; }
+        public List<AudioClipItem> ImportedAudioOriginals { get; set; }
+        public List<int> AudioVideoTracks { get; set; }
+        public List<int> VideoOrdering { get; set; }
+        public List<string> VisualOrdering { get; set; }
+        public List<int> AudioOrdering { get; set; }
+        public double CompositionDuration { get; set; }
+        public double RenderStart { get; set; }
+        public double? RenderEnd { get; set; }
     }
 
     public class EditorProject
     {
         public MediaInfo Source { get; set; }
+        public double CompositionDuration { get; set; }
+        public double RenderStart { get; set; }
+        public double? RenderEnd { get; set; }
+
+        private List<int> _videoOrdering = new List<int>();
+        private List<string> _visualOrdering = new List<string>();
+        private List<int> _audioOrdering = new List<int>();
+
+        public List<string> OrderedVisualLayers()
+        {
+            var all = Texts.AsEnumerable().Reverse().Select(t => "t:" + t.Id)
+                .Concat(Images.AsEnumerable().Reverse().Select(i => "i:" + i.Id));
+            var groups = Clips.Select(c => c.VideoTrack).Concat(Source.AudioTracks.Select(t => t.VideoTrack)).Distinct();
+            var videos = groups.Except(_videoOrdering).OrderByDescending(id => id).Concat(_videoOrdering.Intersect(groups));
+            var defaultOrder = all.Concat(videos.Select(id => "v:" + id)).ToList();
+            return defaultOrder.Except(_visualOrdering).Concat(_visualOrdering.Intersect(defaultOrder)).ToList();
+        }
+
+        public bool HasCustomVisualOrder()
+        {
+            return _visualOrdering.Count > 0;
+        }
+
+        public bool MoveVisualLayer(string from, string target, bool after)
+        {
+            var order = OrderedVisualLayers();
+            int sourceIndex = order.IndexOf(from), targetIndex = order.IndexOf(target);
+            if (sourceIndex < 0 || targetIndex < 0 || sourceIndex == targetIndex) return false;
+            int next = targetIndex + (after ? 1 : 0) - (sourceIndex < targetIndex ? 1 : 0);
+            if (next == sourceIndex) return false;
+            order.RemoveAt(sourceIndex);
+            order.Insert(next, from);
+            _visualOrdering = order;
+            return true;
+        }
+
+        public List<int> OrderedVideoGroups()
+        {
+            return OrderedVisualLayers().Where(id => id.StartsWith("v:", StringComparison.Ordinal))
+                .Select(id => int.Parse(id.Substring(2), CultureInfo.InvariantCulture)).ToList();
+        }
+
+        public IEnumerable<AudioTrackInfo> OrderedAudioTracks()
+        {
+            return Source.AudioTracks.OrderBy(t =>
+            {
+                int index = _audioOrdering.IndexOf(t.AudioOrderIndex);
+                return index < 0 ? _audioOrdering.Count + t.AudioOrderIndex : index;
+            });
+        }
+
+        public bool MoveTrack(bool audio, int from, int target, bool after)
+        {
+            if (!audio) return MoveVisualLayer("v:" + from, "v:" + target, after);
+            if (from == target) return false;
+            var order = audio ? OrderedAudioTracks().Select(t => t.AudioOrderIndex).ToList() : OrderedVideoGroups();
+            int old = order.IndexOf(from), destination = order.IndexOf(target);
+            if (old < 0 || destination < 0) return false;
+            int next = destination + (after ? 1 : 0) - (old < destination ? 1 : 0);
+            if (next == old) return false;
+            order.RemoveAt(old);
+            order.Insert(next, from);
+            if (audio) _audioOrdering = order;
+            else _videoOrdering = order;
+            return true;
+        }
+
+        public bool CanMoveAudioTrack(int from, int target)
+        {
+            var source = Source.AudioTracks.FirstOrDefault(t => t.AudioOrderIndex == from);
+            var destination = Source.AudioTracks.FirstOrDefault(t => t.AudioOrderIndex == target);
+            return source != null && destination != null && source.VideoTrack == destination.VideoTrack;
+        }
+
+        public bool IsVideoAbove(int first, int second)
+        {
+            if (first == second) return false;
+            if (_visualOrdering.Count == 0 && _videoOrdering.Count == 0) return first > second;
+            var groups = OrderedVideoGroups();
+            return groups.IndexOf(first) < groups.IndexOf(second);
+        }
+
+        public double GetRenderEnd()
+        {
+            return Math.Min(ComputeRulerDuration(), RenderEnd ?? ComputeTotalOutputDuration());
+        }
+
+        public double GetRenderStart()
+        {
+            return Math.Max(0, Math.Min(RenderStart, GetRenderEnd() - 0.01));
+        }
         public List<VideoClipItem> Clips { get; set; }
         public List<ProjectBinAsset> BinAssets { get; set; }
         public List<TextOverlay> Texts { get; set; }
@@ -495,7 +730,7 @@ namespace SoloEditor.Models
         public void RecalculateClipLayout()
         {
             Clips.Sort((a, b) => a.TimelineStart.CompareTo(b.TimelineStart));
-            double prevEnd = 0.0;
+            var trackEnds = new Dictionary<int, double>();
             foreach (var c in Clips)
             {
                 if (c.Speed < 0.25) c.Speed = 0.25;
@@ -503,8 +738,10 @@ namespace SoloEditor.Models
                 if (c.ScalePercent < 100.0) c.ScalePercent = 100.0;
                 if (c.ScalePercent > 250.0) c.ScalePercent = 250.0;
                 if (c.TimelineStart < 0.0) c.TimelineStart = 0.0;
-                if (c.TimelineStart < prevEnd - 0.001) c.TimelineStart = prevEnd;
-                prevEnd = c.TimelineEnd;
+                double prevEnd;
+                if (trackEnds.TryGetValue(c.VideoTrack, out prevEnd) && c.TimelineStart < prevEnd - 0.001)
+                    c.TimelineStart = prevEnd;
+                trackEnds[c.VideoTrack] = c.TimelineEnd;
             }
             if (Source != null)
             {
@@ -514,6 +751,7 @@ namespace SoloEditor.Models
                     RecalculateAudioTrackLayout(tr);
                 }
             }
+            Clips.Sort((a, b) => a.TimelineStart.CompareTo(b.TimelineStart));
         }
 
         public void RecalculateAudioTrackLayout(AudioTrackInfo tr)
@@ -533,9 +771,8 @@ namespace SoloEditor.Models
 
         public double ComputeTotalOutputDuration()
         {
-            RecalculateClipLayout();
             if (Clips.Count > 0) return Clips.Max(c => c.TimelineEnd);
-            double maxA = 0.0;
+            double maxA = 0;
             if (Source != null)
             {
                 foreach (var tr in Source.AudioTracks)
@@ -559,19 +796,19 @@ namespace SoloEditor.Models
             foreach (var im in Images) if (im.EndSec > maxLayer) maxLayer = im.EndSec;
             foreach (var bl in Blurs) if (bl.EndSec > maxLayer) maxLayer = bl.EndSec;
             foreach (var mu in AudioMutes) if (mu.EndSec > maxLayer) maxLayer = mu.EndSec;
-            return Math.Max(1.0, Math.Max(srcDur, Math.Max(outDur, maxLayer)));
+            return Math.Max(Math.Max(1.0, CompositionDuration), Math.Max(srcDur, Math.Max(outDur, maxLayer)));
         }
 
         public VideoClipItem FindClipAtTimelineTime(double timelineSec)
         {
-            RecalculateClipLayout();
-            for (int i = 0; i < Clips.Count; i++)
+            VideoClipItem front = null;
+            foreach (var clip in Clips)
             {
-                var c = Clips[i];
-                if (timelineSec >= c.TimelineStart - 0.001 && timelineSec <= c.TimelineEnd + 0.001)
-                    return c;
+                if (clip.TimelineStart <= timelineSec && timelineSec < clip.TimelineEnd &&
+                    (front == null || IsVideoAbove(clip.VideoTrack, front.VideoTrack)))
+                    front = clip;
             }
-            return null;
+            return front;
         }
 
         public double TimelineTimeToSourceTime(double timelineSec, out VideoClipItem activeClip)
@@ -585,13 +822,13 @@ namespace SoloEditor.Models
         /// <summary>
         /// Splits the video clip containing timelineSec into two independent clips (CapCut/AE Split).
         /// </summary>
-        public string SplitClipAtTimelineTime(double timelineSec)
+        public string SplitClipAtTimelineTime(double timelineSec, string clipId)
         {
             RecalculateClipLayout();
             for (int i = 0; i < Clips.Count; i++)
             {
                 var c = Clips[i];
-                if (timelineSec > c.TimelineStart + 0.08 && timelineSec < c.TimelineEnd - 0.08)
+                if (c.Id == clipId && timelineSec > c.TimelineStart + 0.08 && timelineSec < c.TimelineEnd - 0.08)
                 {
                     double srcSplit = c.SourceStart + (timelineSec - c.TimelineStart) * c.Speed;
                     if (srcSplit <= c.SourceStart + 0.08 || srcSplit >= c.SourceEnd - 0.08) return null;
@@ -601,6 +838,10 @@ namespace SoloEditor.Models
                     {
                         SourceFilePath = c.SourceFilePath,
                         WaveformPeaks = c.WaveformPeaks,
+                        MediaDuration = c.MediaDuration,
+                        VideoTrack = c.VideoTrack,
+                        Transform = c.Transform == null ? null : c.Transform.Copy(),
+                        ZoomKeys = c.ZoomKeys == null ? null : c.ZoomKeys.Select(k => new ZoomKeyframe { Time = k.Time, Percent = k.Percent }).ToList(),
                         SourceStart = srcSplit,
                         SourceEnd = c.SourceEnd,
                         TimelineStart = splitT,
@@ -616,7 +857,7 @@ namespace SoloEditor.Models
             return null;
         }
 
-        public string SplitAudioClipAtTimelineTime(int audioOrderIndex, double timelineSec)
+        public string SplitAudioClipAtTimelineTime(int audioOrderIndex, double timelineSec, string clipId)
         {
             if (Source == null) return null;
             var tr = Source.AudioTracks.FirstOrDefault(t => t.AudioOrderIndex == audioOrderIndex);
@@ -625,7 +866,7 @@ namespace SoloEditor.Models
             for (int i = 0; i < tr.Clips.Count; i++)
             {
                 var c = tr.Clips[i];
-                if (timelineSec > c.TimelineStart + 0.08 && timelineSec < c.TimelineEnd - 0.08)
+                if (c.Id == clipId && timelineSec > c.TimelineStart + 0.08 && timelineSec < c.TimelineEnd - 0.08)
                 {
                     double srcSplit = c.SourceStart + (timelineSec - c.TimelineStart) * c.Speed;
                     if (srcSplit <= c.SourceStart + 0.08 || srcSplit >= c.SourceEnd - 0.08) return null;
@@ -635,6 +876,13 @@ namespace SoloEditor.Models
                         AudioOrderIndex = tr.AudioOrderIndex,
                         SourceFilePath = c.SourceFilePath,
                         WaveformPeaks = c.WaveformPeaks,
+                        MediaDuration = c.MediaDuration,
+                        SourceAudioIndex = c.SourceAudioIndex,
+                        LeftGainDb = c.LeftGainDb,
+                        GainKeys = c.CopyGainKeys(),
+                        RightGainDb = c.RightGainDb,
+                        Muted = c.Muted,
+                        HideWaveform = c.HideWaveform,
                         SourceStart = srcSplit,
                         SourceEnd = c.SourceEnd,
                         TimelineStart = timelineSec,
@@ -658,7 +906,8 @@ namespace SoloEditor.Models
             double gapShift = rem.TimelineDuration;
             Clips.RemoveAt(idx);
             for (int i = idx; i < Clips.Count; i++)
-                Clips[i].TimelineStart = Math.Max(0.0, Clips[i].TimelineStart - gapShift);
+                if (Clips[i].VideoTrack == rem.VideoTrack)
+                    Clips[i].TimelineStart = Math.Max(0.0, Clips[i].TimelineStart - gapShift);
             RecalculateClipLayout();
             return true;
         }
@@ -683,11 +932,15 @@ namespace SoloEditor.Models
             double insertAt = orig.TimelineEnd;
             double shift = orig.TimelineDuration;
             for (int i = idx + 1; i < Clips.Count; i++)
-                Clips[i].TimelineStart += shift;
+                if (Clips[i].VideoTrack == orig.VideoTrack) Clips[i].TimelineStart += shift;
             var clone = new VideoClipItem
             {
                 SourceFilePath = orig.SourceFilePath,
                 WaveformPeaks = orig.WaveformPeaks,
+                MediaDuration = orig.MediaDuration,
+                VideoTrack = orig.VideoTrack,
+                Transform = orig.Transform == null ? null : orig.Transform.Copy(),
+                ZoomKeys = orig.ZoomKeys == null ? null : orig.ZoomKeys.Select(k => new ZoomKeyframe { Time = k.Time, Percent = k.Percent }).ToList(),
                 SourceStart = orig.SourceStart,
                 SourceEnd = orig.SourceEnd,
                 TimelineStart = insertAt,
@@ -716,6 +969,13 @@ namespace SoloEditor.Models
                 AudioOrderIndex = tr.AudioOrderIndex,
                 SourceFilePath = orig.SourceFilePath,
                 WaveformPeaks = orig.WaveformPeaks,
+                MediaDuration = orig.MediaDuration,
+                SourceAudioIndex = orig.SourceAudioIndex,
+                LeftGainDb = orig.LeftGainDb,
+                GainKeys = orig.CopyGainKeys(),
+                RightGainDb = orig.RightGainDb,
+                Muted = orig.Muted,
+                HideWaveform = orig.HideWaveform,
                 SourceStart = orig.SourceStart,
                 SourceEnd = orig.SourceEnd,
                 TimelineStart = insertAt,
@@ -728,18 +988,19 @@ namespace SoloEditor.Models
 
         public bool MoveClipToIndex(string clipId, int targetIndex)
         {
-            int cur = Clips.FindIndex(c => c.Id == clipId);
-            if (cur < 0) return false;
-            targetIndex = Math.Max(0, Math.Min(Clips.Count - 1, targetIndex));
-            if (cur == targetIndex) return false;
-            var item = Clips[cur];
-            Clips.RemoveAt(cur);
-            Clips.Insert(targetIndex, item);
-            double cursor = 0.0;
-            foreach (var c in Clips)
+            var item = Clips.FirstOrDefault(c => c.Id == clipId);
+            if (item == null || targetIndex < 0 || targetIndex >= Clips.Count) return false;
+            var target = Clips[targetIndex];
+            if (target.VideoTrack != item.VideoTrack || target == item) return false;
+            var track = Clips.Where(c => c.VideoTrack == item.VideoTrack).ToList();
+            double cursor = track[0].TimelineStart;
+            int destination = track.IndexOf(target);
+            track.Remove(item);
+            track.Insert(destination, item);
+            foreach (var clip in track)
             {
-                c.TimelineStart = cursor;
-                cursor += c.TimelineDuration;
+                clip.TimelineStart = cursor;
+                cursor += clip.TimelineDuration;
             }
             RecalculateClipLayout();
             return true;
@@ -748,20 +1009,31 @@ namespace SoloEditor.Models
         public List<TimelineSlice> BuildTimelineSlices()
         {
             RecalculateClipLayout();
+            var boundaries = Clips.SelectMany(c => new[] { c.TimelineStart, c.TimelineEnd }).Distinct().OrderBy(t => t).ToList();
             var slices = new List<TimelineSlice>();
-            foreach (var c in Clips)
+            for (int i = 0; i + 1 < boundaries.Count; i++)
             {
-                if (c.SourceDuration <= 0.02) continue;
+                double start = boundaries[i], end = boundaries[i + 1];
+                var clip = FindClipAtTimelineTime((start + end) / 2);
+                if (clip == null || end - start < 0.000001) continue;
+                double sourceEnd = clip.SourceStart + (end - clip.TimelineStart) * clip.Speed;
+                var last = slices.LastOrDefault();
+                if (last != null && last.ClipId == clip.Id && Math.Abs(last.OutputEnd - start) < 0.000001)
+                {
+                    last.OutputEnd = end;
+                    last.SourceEnd = sourceEnd;
+                    continue;
+                }
                 slices.Add(new TimelineSlice
                 {
-                    ClipId = c.Id,
-                    SourceFilePath = !string.IsNullOrEmpty(c.SourceFilePath) ? c.SourceFilePath : (Source != null ? Source.FilePath : null),
-                    SourceStart = c.SourceStart,
-                    SourceEnd = c.SourceEnd,
-                    Speed = c.Speed,
-                    ScalePercent = c.ScalePercent,
-                    OutputStart = c.TimelineStart,
-                    OutputEnd = c.TimelineEnd
+                    ClipId = clip.Id,
+                    SourceFilePath = clip.SourceFilePath ?? (Source != null ? Source.FilePath : null),
+                    SourceStart = clip.SourceStart + (start - clip.TimelineStart) * clip.Speed,
+                    SourceEnd = sourceEnd,
+                    Speed = clip.Speed,
+                    ScalePercent = clip.ScalePercent,
+                    OutputStart = start,
+                    OutputEnd = end
                 });
             }
             return slices;
@@ -769,15 +1041,16 @@ namespace SoloEditor.Models
 
         public bool RequiresReencode(ExportSettings export)
         {
-            if (export.Mode == ExportMode.Reencode) return true;
+            if (export.Mode == ExportMode.Reencode || HasCustomVisualOrder() || export.HasCustomRange(this) || Clips.Any(c => c.VideoTrack > 0 || (c.ZoomKeys != null && c.ZoomKeys.Count > 0))) return true;
             if (export.Format == "gif" || export.Format == "webm") return true;
+            if (Source.AudioTracks.Any(t => t.Clips.Any(c => c.GainFilter().Length > 0))) return true;
             if (Texts.Count > 0 || Images.Count > 0 || Blurs.Count > 0) return true;
             foreach (var c in Clips)
             {
                 if (!string.IsNullOrEmpty(c.SourceFilePath) && Source != null &&
                     !string.Equals(c.SourceFilePath, Source.FilePath, StringComparison.OrdinalIgnoreCase))
                     return true;
-                if (Math.Abs(c.Speed - 1.0) > 0.001 || Math.Abs(c.ScalePercent - 100.0) > 0.5) return true;
+                if ((c.Transform != null && c.Transform.HasEffect) || Math.Abs(c.Speed - 1.0) > 0.001 || Math.Abs(c.ScalePercent - 100.0) > 0.5) return true;
             }
             if (Clips.Count > 0 && Clips[0].TimelineStart > 0.04) return true;
             for (int i = 1; i < Clips.Count; i++)
@@ -830,7 +1103,15 @@ namespace SoloEditor.Models
                 TrackIncluded = Source.AudioTracks.Select(t => t.Included).ToList(),
                 TrackVolumes = Source.AudioTracks.Select(t => t.Volume).ToList(),
                 TrackTitles = Source.AudioTracks.Select(t => t.Title).ToList(),
-                AudioClipsPerTrack = Source.AudioTracks.Select(t => t.Clips ?? new List<AudioClipItem>()).ToList()
+                AudioClipsPerTrack = Source.AudioTracks.Select(t => t.Clips ?? new List<AudioClipItem>()).ToList(),
+                ImportedAudioOriginals = Source.AudioTracks.Select(t => t.ImportedOriginal).ToList(),
+                AudioVideoTracks = Source.AudioTracks.Select(t => t.VideoTrack).ToList(),
+                VideoOrdering = _videoOrdering,
+                VisualOrdering = _visualOrdering,
+                AudioOrdering = _audioOrdering,
+                CompositionDuration = CompositionDuration,
+                RenderStart = RenderStart,
+                RenderEnd = RenderEnd
             };
             return new JavaScriptSerializer().Serialize(snap);
         }
@@ -839,6 +1120,12 @@ namespace SoloEditor.Models
         {
             var snap = new JavaScriptSerializer().Deserialize<ProjectStateSnapshot>(json);
             if (snap == null) return;
+            _videoOrdering = snap.VideoOrdering ?? new List<int>();
+            _visualOrdering = snap.VisualOrdering ?? new List<string>();
+            _audioOrdering = snap.AudioOrdering ?? new List<int>();
+            CompositionDuration = snap.CompositionDuration;
+            RenderStart = snap.RenderStart;
+            RenderEnd = snap.RenderEnd;
             Clips = snap.Clips ?? new List<VideoClipItem>();
             Texts = snap.Texts ?? new List<TextOverlay>();
             Images = snap.Images ?? new List<ImageOverlay>();
@@ -847,11 +1134,23 @@ namespace SoloEditor.Models
             Crop = snap.Crop ?? new CropSettings();
             Color = snap.Color ?? new ColorSettings();
 
+            if (snap.AudioClipsPerTrack != null)
+            {
+                int count = snap.AudioClipsPerTrack.Count;
+                if (Source.AudioTracks.Count > count)
+                    Source.AudioTracks.RemoveRange(count, Source.AudioTracks.Count - count);
+                while (Source.AudioTracks.Count < count)
+                    Source.AudioTracks.Add(new AudioTrackInfo { AudioOrderIndex = Source.AudioTracks.Count });
+            }
             for (int i = 0; i < Source.AudioTracks.Count; i++)
             {
                 if (snap.TrackIncluded != null && i < snap.TrackIncluded.Count) Source.AudioTracks[i].Included = snap.TrackIncluded[i];
                 if (snap.TrackVolumes != null && i < snap.TrackVolumes.Count) Source.AudioTracks[i].Volume = snap.TrackVolumes[i];
                 if (snap.TrackTitles != null && i < snap.TrackTitles.Count) Source.AudioTracks[i].Title = snap.TrackTitles[i];
+                if (snap.AudioVideoTracks != null && i < snap.AudioVideoTracks.Count)
+                    Source.AudioTracks[i].VideoTrack = snap.AudioVideoTracks[i];
+                if (snap.ImportedAudioOriginals != null && i < snap.ImportedAudioOriginals.Count)
+                    Source.AudioTracks[i].ImportedOriginal = snap.ImportedAudioOriginals[i];
                 if (snap.AudioClipsPerTrack != null && i < snap.AudioClipsPerTrack.Count)
                     Source.AudioTracks[i].Clips = snap.AudioClipsPerTrack[i] ?? new List<AudioClipItem>();
             }
