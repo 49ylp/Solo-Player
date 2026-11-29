@@ -1,6 +1,6 @@
 local Element = require('elements/Element')
 
----@alias ButtonProps {icon: string; on_click?: function; is_clickable?: boolean; anchor_id?: string; active?: boolean; badge?: string|number; foreground?: string; background?: string; tooltip?: string}
+---@alias ButtonProps {icon: string; on_click?: function; is_clickable?: boolean; anchor_id?: string; active?: boolean; badge?: string|number; center_text?: string|number; foreground?: string; background?: string; tooltip?: string}
 
 ---@class Button : Element
 local Button = class(Element)
@@ -15,6 +15,7 @@ function Button:init(id, props)
 	self.active = props.active
 	self.tooltip = props.tooltip
 	self.badge = props.badge
+	self.center_text = props.center_text
 	self.foreground = props.foreground or fg
 	self.background = props.background or bg
 	self.is_clickable = true
@@ -102,6 +103,19 @@ function Button:render()
 		opacity = visibility,
 		clip = icon_clip,
 	})
+
+	-- Center text (e.g. number inside circular seek arrow for custom steps)
+	if self.center_text then
+		local num_size = math.max(round(self.font_size * 0.36), 8)
+		ass:txt(x, y + 1, 5, tostring(self.center_text), {
+			size = num_size,
+			bold = true,
+			color = foreground,
+			border = self.active and 0 or options.text_border * state.scale,
+			border_color = background,
+			opacity = visibility,
+		})
+	end
 
 	return ass
 end

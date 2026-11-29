@@ -28,7 +28,7 @@ end
 
 function ManagedButton:update(data)
 	local hide_before = self.hide
-	for _, prop in ipairs({'icon', 'active', 'badge', 'command', 'secondary_command', 'tooltip', 'hide'}) do
+	for _, prop in ipairs({'icon', 'active', 'badge', 'center_text', 'command', 'secondary_command', 'tooltip', 'hide'}) do
 		self[prop] = data[prop]
 	end
 	self.on_secondary_click = self.secondary_command and function() execute_command(self.secondary_command) end or nil

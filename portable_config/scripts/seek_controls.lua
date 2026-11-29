@@ -44,21 +44,36 @@ local function save_step(s)
     f:close()
 end
 
+local function get_seek_icons(step)
+    if step == 5 then
+        return "replay_5", "forward_5", nil
+    elseif step == 10 then
+        return "replay_10", "forward_10", nil
+    elseif step == 30 then
+        return "replay_30", "forward_30", nil
+    else
+        return "replay", "rotate_right", tostring(step)
+    end
+end
+
 local function update_seek_buttons()
     local step_str = tostring(current_step) .. "s"
+    local back_icon, fwd_icon, center_num = get_seek_icons(current_step)
 
-    -- Seek Backward Button
+    -- Seek Backward Button (Circular arrow with seconds number)
     local back_payload = {
-        icon = "fast_rewind",
+        icon = back_icon,
+        center_text = center_num,
         command = "script-binding seek_controls/seek-backward",
         secondary_command = "script-binding seek_controls/open-menu",
         tooltip = string.format("Seek Backward (%s) | Right-click: Change Step", step_str),
     }
     mp.commandv("script-message-to", "uosc", "set-button", "seek_back", utils.format_json(back_payload))
 
-    -- Seek Forward Button
+    -- Seek Forward Button (Circular arrow with seconds number)
     local fwd_payload = {
-        icon = "fast_forward",
+        icon = fwd_icon,
+        center_text = center_num,
         command = "script-binding seek_controls/seek-forward",
         secondary_command = "script-binding seek_controls/open-menu",
         tooltip = string.format("Seek Forward (%s) | Right-click: Change Step", step_str),
@@ -115,10 +130,11 @@ local function open_step_menu()
         if s == 60 then
             label = "60 seconds (1 minute)"
         end
+        local item_icon = is_active and "check" or (s == 5 and "forward_5" or (s == 10 and "forward_10" or (s == 30 and "forward_30" or "rotate_right")))
         items[#items + 1] = {
             title = label,
             hint = is_active and "Active" or nil,
-            icon = is_active and "check" or nil,
+            icon = item_icon,
             active = is_active,
             value = string.format("script-message-to seek_controls set-step %d", s),
         }
