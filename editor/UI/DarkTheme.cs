@@ -10,33 +10,33 @@ namespace SoloEditor.UI
 {
     public static class DarkTheme
     {
-        public static readonly SolidColorBrush BgWindow = BrushFrom("#141517");
-        public static readonly SolidColorBrush BgHeader = BrushFrom("#1B1C1F");
-        public static readonly SolidColorBrush BgPanel = BrushFrom("#212225");
-        public static readonly SolidColorBrush BgCard = BrushFrom("#27292C");
-        public static readonly SolidColorBrush BgInput = BrushFrom("#2D2F33");
-        public static readonly SolidColorBrush BgHover = BrushFrom("#3A3C40");
-        public static readonly SolidColorBrush BgTrackAlt = BrushFrom("#1D1E21");
-        public static readonly SolidColorBrush BorderBrush = BrushFrom("#34363A");
-        public static readonly SolidColorBrush BorderGlow = BrushFrom("#4B4E54");
-        public static readonly SolidColorBrush Accent = BrushFrom("#2866B3");
-        public static readonly SolidColorBrush AccentLight = BrushFrom("#9CCAFF");
-        public static readonly SolidColorBrush AccentDark = BrushFrom("#1D5298");
-        public static readonly SolidColorBrush TextPrimary = BrushFrom("#F3F4F6");
-        public static readonly SolidColorBrush TextMuted = BrushFrom("#B6BAC1");
-        public static readonly SolidColorBrush ClipFill = BrushFrom("#29394B");
-        public static readonly SolidColorBrush SelectedClipFill = BrushFrom("#304C68");
+        public static readonly SolidColorBrush BgWindow = BrushFrom("#0D0F17");
+        public static readonly SolidColorBrush BgHeader = BrushFrom("#090B11");
+        public static readonly SolidColorBrush BgPanel = BrushFrom("#121521");
+        public static readonly SolidColorBrush BgCard = BrushFrom("#171B2B");
+        public static readonly SolidColorBrush BgInput = BrushFrom("#1D2235");
+        public static readonly SolidColorBrush BgHover = BrushFrom("#282F4A");
+        public static readonly SolidColorBrush BgTrackAlt = BrushFrom("#151927");
+        public static readonly SolidColorBrush BorderBrush = BrushFrom("#23263A");
+        public static readonly SolidColorBrush BorderGlow = BrushFrom("#3B3F61");
+        public static readonly SolidColorBrush Accent = BrushFrom("#8B5CF6");
+        public static readonly SolidColorBrush AccentLight = BrushFrom("#A78BFA");
+        public static readonly SolidColorBrush AccentDark = BrushFrom("#6D28D9");
+        public static readonly SolidColorBrush TextPrimary = BrushFrom("#F1F3F9");
+        public static readonly SolidColorBrush TextMuted = BrushFrom("#94A3B8");
+        public static readonly SolidColorBrush ClipFill = BrushFrom("#2E1065");
+        public static readonly SolidColorBrush SelectedClipFill = BrushFrom("#4C1D95");
 
-        public static readonly SolidColorBrush VideoStroke = BrushFrom("#526C86");
-        public static readonly SolidColorBrush AudioFill = BrushFrom("#272C33");
-        public static readonly SolidColorBrush AudioSelectedFill = BrushFrom("#35465B");
-        public static readonly SolidColorBrush AudioStroke = BrushFrom("#444C57");
-        public static readonly SolidColorBrush AudioWave = BrushFrom("#88ADD5");
+        public static readonly SolidColorBrush VideoStroke = BrushFrom("#8B5CF6");
+        public static readonly SolidColorBrush AudioFill = BrushFrom("#131B2E");
+        public static readonly SolidColorBrush AudioSelectedFill = BrushFrom("#1E293B");
+        public static readonly SolidColorBrush AudioStroke = BrushFrom("#38BDF8");
+        public static readonly SolidColorBrush AudioWave = BrushFrom("#38BDF8");
 
-        public static readonly SolidColorBrush CyanLayer = BrushFrom("#90AFCF");
-        public static readonly SolidColorBrush Danger = BrushFrom("#D3D5D9");
-        public static readonly SolidColorBrush Success = BrushFrom("#A8C8E9");
-        public static readonly SolidColorBrush Warning = BrushFrom("#D0D4DA");
+        public static readonly SolidColorBrush CyanLayer = BrushFrom("#38BDF8");
+        public static readonly SolidColorBrush Danger = BrushFrom("#FB7185");
+        public static readonly SolidColorBrush Success = BrushFrom("#22C55E");
+        public static readonly SolidColorBrush Warning = BrushFrom("#F59E0B");
 
         public static Color ColorFrom(string hex)
         {
@@ -120,7 +120,7 @@ namespace SoloEditor.UI
 
             var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
             if (isClose)
-                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, BrushFrom("#4C4E54")));
+                hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, BrushFrom("#E81123")));
             else
                 hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("BgHoverBrush")));
             hoverTrigger.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
