@@ -134,7 +134,7 @@ local function build_menu_data()
             value = "script-message-to updater run-install",
         },
         {
-            title = "Auto-Update when GitHub changes",
+            title = "Auto-Update",
             hint = state.auto_update and "ON" or "OFF",
             icon = state.auto_update and "check_box" or "check_box_outline_blank",
             active = state.auto_update,
