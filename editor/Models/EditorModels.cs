@@ -908,6 +908,59 @@ namespace SoloEditor.Models
             for (int i = idx; i < Clips.Count; i++)
                 if (Clips[i].VideoTrack == rem.VideoTrack)
                     Clips[i].TimelineStart = Math.Max(0.0, Clips[i].TimelineStart - gapShift);
+
+            // If this was a secondary video track (e.g. rem.VideoTrack != 0) and no video clips remain on it:
+            // clean up its audio tracks and ordering references so it doesn't leave an orphan ghost group
+            if (rem.VideoTrack != 0 && !Clips.Any(c => c.VideoTrack == rem.VideoTrack))
+            {
+                if (Source != null && Source.AudioTracks != null)
+                {
+                    Source.AudioTracks.RemoveAll(t => t.VideoTrack == rem.VideoTrack);
+                    for (int i = 0; i < Source.AudioTracks.Count; i++)
+                    {
+                        Source.AudioTracks[i].AudioOrderIndex = i;
+                        if (Source.AudioTracks[i].Clips != null)
+                        {
+                            foreach (var ac in Source.AudioTracks[i].Clips)
+                                ac.AudioOrderIndex = i;
+                        }
+                    }
+                }
+                _videoOrdering.Remove(rem.VideoTrack);
+                _visualOrdering.Remove("v:" + rem.VideoTrack);
+            }
+
+            RecalculateClipLayout();
+            return true;
+        }
+
+        public bool DeleteTrackGroup(int videoTrackKey)
+        {
+            bool hasOtherClips = Clips.Any(c => c.VideoTrack != videoTrackKey);
+            bool hasClipsInTrack = Clips.Any(c => c.VideoTrack == videoTrackKey);
+            if (hasClipsInTrack && !hasOtherClips)
+            {
+                // Cannot delete the only video track in the project
+                return false;
+            }
+
+            Clips.RemoveAll(c => c.VideoTrack == videoTrackKey);
+            if (Source != null && Source.AudioTracks != null)
+            {
+                Source.AudioTracks.RemoveAll(t => t.VideoTrack == videoTrackKey);
+                for (int i = 0; i < Source.AudioTracks.Count; i++)
+                {
+                    Source.AudioTracks[i].AudioOrderIndex = i;
+                    if (Source.AudioTracks[i].Clips != null)
+                    {
+                        foreach (var ac in Source.AudioTracks[i].Clips)
+                            ac.AudioOrderIndex = i;
+                    }
+                }
+            }
+
+            _videoOrdering.Remove(videoTrackKey);
+            _visualOrdering.Remove("v:" + videoTrackKey);
             RecalculateClipLayout();
             return true;
         }

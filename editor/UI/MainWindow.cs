@@ -2026,6 +2026,27 @@ namespace SoloEditor.UI
             _lblCutStatus.Foreground = DarkTheme.Success;
         }
 
+        private void DeleteTrackGroupById(int trackKey)
+        {
+            if (_project == null) return;
+            PushUndoSnapshot();
+            if (!_project.DeleteTrackGroup(trackKey))
+            {
+                if (_undoStack.Count > 0) _undoStack.RemoveAt(_undoStack.Count - 1);
+                UpdateUndoRedoButtons();
+                _lblCutStatus.Text = "Cannot delete: need at least 1 video track.";
+                _lblCutStatus.Foreground = DarkTheme.Warning;
+                return;
+            }
+            _timeline.SelectedIds.Clear();
+            _timeline.SetSelectedLayer(null);
+            RefreshAllLists();
+            _timeline.SetProject(_project);
+            SeekTimelineTo(_currentTimelineTime);
+            _lblCutStatus.Text = "Track group deleted! (Ctrl+Z to Undo)";
+            _lblCutStatus.Foreground = DarkTheme.Success;
+        }
+
         private void DuplicateSelectedClipFromInspector()
         {
             var clip = GetTargetSelectedClip();
@@ -2703,6 +2724,15 @@ namespace SoloEditor.UI
                 int delCount = 0;
                 foreach (var id in selIds)
                 {
+                    if (id.StartsWith("track:"))
+                    {
+                        int tKey;
+                        if (int.TryParse(id.Substring("track:".Length), out tKey))
+                        {
+                            if (_project.DeleteTrackGroup(tKey)) delCount++;
+                        }
+                        continue;
+                    }
                     var aclip = FindAudioClipById(id);
                     if (aclip != null)
                     {
@@ -2834,6 +2864,12 @@ namespace SoloEditor.UI
             if (cmd == "split") SplitClipAtPlayhead();
             else if (cmd.StartsWith("duplicate_clip:")) DuplicateClipById(cmd.Substring("duplicate_clip:".Length));
             else if (cmd.StartsWith("delete_clip:")) DeleteClipById(cmd.Substring("delete_clip:".Length));
+            else if (cmd.StartsWith("delete_track:"))
+            {
+                int trackKey;
+                if (int.TryParse(cmd.Substring("delete_track:".Length), out trackKey))
+                    DeleteTrackGroupById(trackKey);
+            }
             else if (cmd == "trim_in") TrimClipStartAtPlayhead();
             else if (cmd == "trim_out") TrimClipEndAtPlayhead();
             else if (cmd == "add_text") { _tabs.SelectedIndex = TextTab; AddNewTextOverlay(); }

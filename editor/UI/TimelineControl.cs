@@ -698,8 +698,9 @@ namespace SoloEditor.UI
                 var firstClip = track.FirstOrDefault();
                 string title = firstClip == null ? "Audio group " + (key + 1) :
                     System.IO.Path.GetFileName(firstClip.SourceFilePath ?? _project.Source.FilePath);
+                bool isRowSel = track.Any(c => IsSelected(c.Id)) || IsSelected("track:" + key);
                 AddLeftRow(visualIdx, DarkTheme.VideoStroke, title, audio.Any() ? audio.Count() + " audio" : null,
-                    null, track.Any(c => IsSelected(c.Id)), false, disclosure, key);
+                    null, isRowSel, false, disclosure, key);
                 DrawRowBackground(yCursor, RowHeight, visualIdx, w);
                 foreach (var clip in track)
                 {
@@ -1613,6 +1614,30 @@ namespace SoloEditor.UI
                 DockPanel.SetDock(delBtn, Dock.Right);
                 dock.Children.Add(delBtn);
             }
+            else if (videoGroup.HasValue)
+            {
+                bool canDeleteGroup = (_project.Clips.Count(c => c.VideoTrack == videoGroup.Value) == 0) ||
+                                      (_project.Clips.Any(c => c.VideoTrack != videoGroup.Value));
+                if (canDeleteGroup)
+                {
+                    var delBtn = new Button
+                    {
+                        Content = "×",
+                        Width = 18,
+                        Height = 18,
+                        Foreground = DarkTheme.TextMuted,
+                        Background = Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
+                        FontSize = 12,
+                        Cursor = Cursors.Hand,
+                        ToolTip = "Delete Track / Audio Group",
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    delBtn.Click += (s, e) => { e.Handled = true; FireQuick("delete_track:" + videoGroup.Value); };
+                    DockPanel.SetDock(delBtn, Dock.Right);
+                    dock.Children.Add(delBtn);
+                }
+            }
 
             if (!string.IsNullOrEmpty(timeHint))
             {
@@ -1651,8 +1676,22 @@ namespace SoloEditor.UI
                         clips.FirstOrDefault(c => c.TimelineStart <= _currentTimelineTime && c.TimelineEnd > _currentTimelineTime) ??
                         clips.FirstOrDefault();
                     if (clip != null) ToggleRowSelection(clip.Id);
+                    else ToggleRowSelection("track:" + videoGroup.Value);
                     e.Handled = true;
                 };
+
+                bool canDeleteGroup = (_project.Clips.Count(c => c.VideoTrack == videoGroup.Value) == 0) ||
+                                      (_project.Clips.Any(c => c.VideoTrack != videoGroup.Value));
+                if (canDeleteGroup)
+                {
+                    border.MouseRightButtonUp += (s, e) =>
+                    {
+                        e.Handled = true;
+                        var menu = new ContextMenu();
+                        AddMenuItem(menu, "Delete Track / Audio Group (Delete)", () => FireQuick("delete_track:" + videoGroup.Value));
+                        menu.IsOpen = true;
+                    };
+                }
             }
             else if (layerRef != null)
             {
