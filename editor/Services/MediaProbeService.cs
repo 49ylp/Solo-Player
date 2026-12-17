@@ -234,12 +234,13 @@ namespace SoloEditor.Services
 
         public static List<string> DetectAvailableH264Encoders()
         {
-            var available = new List<string>();
             string ffmpeg = FindToolPath("ffmpeg.exe");
-            string[] candidates = new[] { "h264_nvenc", "h264_amf", "h264_qsv" };
+            string[] candidates = new[] { "h264_nvenc", "hevc_nvenc", "h264_amf", "hevc_amf", "h264_qsv", "hevc_qsv" };
+            var results = new string[candidates.Length];
 
-            foreach (var enc in candidates)
+            System.Threading.Tasks.Parallel.For(0, candidates.Length, i =>
             {
+                string enc = candidates[i];
                 try
                 {
                     var psi = new ProcessStartInfo
@@ -253,13 +254,18 @@ namespace SoloEditor.Services
                     };
                     using (var p = Process.Start(psi))
                     {
-                        p.WaitForExit(3500);
-                        if (p.ExitCode == 0) available.Add(enc);
+                        if (p.WaitForExit(4000) && p.ExitCode == 0)
+                            results[i] = enc;
                     }
                 }
                 catch { }
-            }
+            });
 
+            var available = new List<string>();
+            foreach (var r in results)
+            {
+                if (!string.IsNullOrEmpty(r)) available.Add(r);
+            }
             available.Add("libx264");
             available.Add("libx265");
             return available;

@@ -430,7 +430,7 @@ state = {
 	radius = 0,
 }
 buttons = require('lib/buttons')
-thumbnail = {width = 0, height = 0, disabled = false}
+thumbnail = {width = 0, height = 0, disabled = true}
 external = {} -- Properties set by external scripts
 key_binding_overwrites = {} -- Table of key_binding:mpv_command
 Elements = require('elements/Elements')
@@ -1156,14 +1156,7 @@ mp.register_script_message('menu-action', function(name, ...)
 	end
 end)
 mp.register_script_message('thumbfast-info', function(json)
-	local data = utils.parse_json(json)
-	if type(data) ~= 'table' or not data.width or not data.height then
-		thumbnail.disabled = true
-		msg.error('thumbfast-info: received json didn\'t produce a table with thumbnail information')
-	else
-		thumbnail = data
-		request_render()
-	end
+	thumbnail.disabled = true
 end)
 mp.register_script_message('set', function(name, value)
 	external[name] = value
@@ -1193,6 +1186,7 @@ local constructors = {
 	timeline = require('elements/Timeline'),
 	controls = options.controls and options.controls ~= 'never' and require('elements/Controls'),
 	volume = itable_index_of({'left', 'right'}, options.volume) and require('elements/Volume'),
+	zoom_control = require('elements/ZoomControl'),
 	audio_mixer = require('elements/AudioMixer'),
 }
 

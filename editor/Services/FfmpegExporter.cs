@@ -296,6 +296,9 @@ namespace SoloEditor.Services
 
             var args = new StringBuilder();
             args.Append("-y -hide_banner -progress pipe:1 -nostats ");
+            bool useHwDecode = !isAudioOnly && !isGif && !string.IsNullOrEmpty(export.Encoder) &&
+                (export.Encoder.Contains("nvenc") || export.Encoder.Contains("amf") || export.Encoder.Contains("qsv"));
+            if (useHwDecode) args.Append("-hwaccel auto ");
             args.AppendFormat("-i \"{0}\" ", project.Source.FilePath);
             int nextInputIdx = 1;
 
@@ -309,6 +312,7 @@ namespace SoloEditor.Services
                 if (!string.IsNullOrEmpty(sl.SourceFilePath) && File.Exists(sl.SourceFilePath) && !mediaInputMap.ContainsKey(sl.SourceFilePath))
                 {
                     mediaInputMap[sl.SourceFilePath] = nextInputIdx++;
+                    if (useHwDecode) args.Append("-hwaccel auto ");
                     args.AppendFormat("-i \"{0}\" ", sl.SourceFilePath);
                 }
             }

@@ -903,6 +903,8 @@ namespace SoloEditor.Models
             int idx = Clips.FindIndex(c => c.Id == clipId);
             if (idx < 0) return false;
             var rem = Clips[idx];
+            double remStart = rem.TimelineStart;
+            double remEnd = rem.TimelineEnd;
             double gapShift = rem.TimelineDuration;
             Clips.RemoveAt(idx);
             for (int i = idx; i < Clips.Count; i++)
@@ -928,6 +930,19 @@ namespace SoloEditor.Models
                 }
                 _videoOrdering.Remove(rem.VideoTrack);
                 _visualOrdering.Remove("v:" + rem.VideoTrack);
+            }
+            else if (Source != null && Source.AudioTracks != null)
+            {
+                foreach (var tr in Source.AudioTracks.Where(t => t.VideoTrack == rem.VideoTrack && t.Clips != null))
+                {
+                    tr.Clips.RemoveAll(ac => ac.TimelineStart >= remStart - 0.15 && ac.TimelineEnd <= remEnd + 0.15);
+                    foreach (var ac in tr.Clips)
+                    {
+                        if (ac.TimelineStart >= remEnd - 0.15)
+                            ac.TimelineStart = Math.Max(0.0, ac.TimelineStart - gapShift);
+                    }
+                    RecalculateAudioTrackLayout(tr);
+                }
             }
 
             RecalculateClipLayout();

@@ -85,81 +85,53 @@ $localRelUpdated = if ($ver -and $ver.release_updated_at) { [string]$ver.release
 $localBuiltAt = if ($ver -and $ver.built_at) { [string]$ver.built_at } else { "" }
 $localTag = if ($ver -and $ver.tag) { [string]$ver.tag } else { "v1.0.0" }
 
-# First try unauthenticated (works if repo is Public), then try token if 404/401
+# Only published packages can supply a newer build.
+$uri = "https://api.github.com/repos/$Owner/$Repo/releases/latest"
 $usedToken = $null
-$commitInfo = $null
-$releaseInfo = $null
-
 try {
-    $commitInfo = Invoke-GhApi "https://api.github.com/repos/$Owner/$Repo/commits/$Branch" $null
-    try { $releaseInfo = Invoke-GhApi "https://api.github.com/repos/$Owner/$Repo/releases/latest" $null } catch {}
+    $releaseInfo = Invoke-GhApi $uri $null
 } catch {
-    $token = Get-GitHubToken $cfg
-    if (-not $token) {
-        @{
-            status = "auth_required"
-            message = "Repository is private or unreachable without authentication."
-            auto_update = ($cfg -and $cfg.auto_update -eq $true)
-        } | ConvertTo-Json -Compress
+    $usedToken = Get-GitHubToken $cfg
+    if (-not $usedToken) {
+        @{ status = "auth_required"; message = "No public release was accessible. Check repository access." } | ConvertTo-Json -Compress
         exit 0
     }
-    $usedToken = $token
-    try {
-        $commitInfo = Invoke-GhApi "https://api.github.com/repos/$Owner/$Repo/commits/$Branch" $usedToken
-        try { $releaseInfo = Invoke-GhApi "https://api.github.com/repos/$Owner/$Repo/releases/latest" $usedToken } catch {}
-    } catch {
-        @{
-            status = "error"
-            message = $_.Exception.Message
-            auto_update = ($cfg -and $cfg.auto_update -eq $true)
-        } | ConvertTo-Json -Compress
+    try { $releaseInfo = Invoke-GhApi $uri $usedToken } catch {
+        @{ status = "error"; message = $_.Exception.Message } | ConvertTo-Json -Compress
         exit 0
     }
 }
 
-$remoteSha = if ($commitInfo -and $commitInfo.sha) { [string]$commitInfo.sha } else { "" }
-$commitMsg = ""
-if ($commitInfo -and $commitInfo.commit -and $commitInfo.commit.message) {
-    $commitMsg = (($commitInfo.commit.message -split "`n")[0]).Trim()
-    if ($commitMsg.Length -gt 70) { $commitMsg = $commitMsg.Substring(0, 70) + "..." }
-}
+$isInstalled = Test-Path (Join-Path $AppDir "unins000.exe")
+$setupAsset = $releaseInfo.assets | Where-Object { $_.name -eq "Solo-Player-Setup.exe" } | Select-Object -First 1
+$zipAsset = $releaseInfo.assets | Where-Object { $_.name -like "Solo-Player-*-windows-x64.zip" } | Select-Object -First 1
+$asset = if ($isInstalled -and $setupAsset) { $setupAsset } else { $zipAsset }
+$remoteRelUpdated = if ($asset) { [string]$asset.updated_at } else { "" }
+$remoteTag = [string]$releaseInfo.tag_name
+$remoteSha = ""
+$commitMsg = $remoteTag
 
-$setupAsset = $null
-$zipAsset = $null
-$remoteRelUpdated = ""
-$remoteTag = $localTag
+$localRelDate = [DateTimeOffset]::MinValue
+$hasLocalRel = [DateTimeOffset]::TryParse($localRelUpdated, [ref]$localRelDate)
+$localBuiltDate = [DateTimeOffset]::MinValue
+$hasLocalBuilt = [DateTimeOffset]::TryParse($localBuiltAt, [ref]$localBuiltDate)
 
-if ($releaseInfo) {
-    if ($releaseInfo.tag_name) { $remoteTag = [string]$releaseInfo.tag_name }
-    foreach ($a in $releaseInfo.assets) {
-        if ($a.name -eq "Solo-Player-Setup.exe") { $setupAsset = $a }
-        elseif ($a.name -like "*.zip") { $zipAsset = $a }
-    }
-    if ($setupAsset -and $setupAsset.updated_at) { $remoteRelUpdated = [string]$setupAsset.updated_at }
-    elseif ($zipAsset -and $zipAsset.updated_at) { $remoteRelUpdated = [string]$zipAsset.updated_at }
-}
-
+$remoteDate = [DateTimeOffset]::MinValue
 $hasReleaseUpdate = $false
-if ($remoteRelUpdated -ne "") {
-    if ($localRelUpdated -ne "" -and $remoteRelUpdated -ne $localRelUpdated) {
-        $hasReleaseUpdate = $true
-    } elseif ($localRelUpdated -eq "" -and $localBuiltAt -ne "") {
-        try {
-            $dtRemote = [DateTimeOffset]::Parse($remoteRelUpdated)
-            $dtBuilt = [DateTimeOffset]::Parse($localBuiltAt)
-            if ($dtRemote -gt $dtBuilt) { $hasReleaseUpdate = $true }
-        } catch {}
-    } elseif ($localRelUpdated -eq "" -and $localSha -eq "") {
+if ($asset -and [DateTimeOffset]::TryParse($remoteRelUpdated, [ref]$remoteDate)) {
+    if ($hasLocalRel) {
+        if ($remoteDate -gt $localRelDate.AddSeconds(30)) { $hasReleaseUpdate = $true }
+    } elseif ($hasLocalBuilt) {
+        if ($remoteDate -gt $localBuiltDate.AddMinutes(15)) { $hasReleaseUpdate = $true }
+    } else {
         $hasReleaseUpdate = $true
     }
 }
-$hasCommitUpdate = ($remoteSha -ne "" -and $remoteSha -ne $localSha)
-$updateAvailable = ($hasReleaseUpdate -or $hasCommitUpdate)
-
+$updateAvailable = $hasReleaseUpdate
 if ($Action -eq "check") {
     $kind = "none"
     if ($hasReleaseUpdate) { $kind = "release" }
-    elseif ($hasCommitUpdate) { $kind = "files" }
+
 
     @{
         status = if ($updateAvailable) { "update_available" } else { "up_to_date" }
@@ -181,7 +153,7 @@ if (-not $updateAvailable) {
     exit 0
 }
 
-$isInstalled = (Test-Path (Join-Path $AppDir "unins000.exe"))
+
 $dlDir = Join-Path $env:TEMP ("SoloPlayerUpdate_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
 
@@ -205,6 +177,7 @@ $targetExe = if (Test-Path (Join-Path $AppDir "SoloPlayer.exe")) {
 $newVersionObj = @{
     tag = $remoteTag
     commit_sha = $remoteSha
+    built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     release_updated_at = if ($remoteRelUpdated -ne "") { $remoteRelUpdated } else { $localRelUpdated }
 }
 
@@ -234,16 +207,8 @@ Remove-Item -Path `"$dlDir`" -Recurse -Force
     exit 0
 }
 else {
-    # Portable release ZIP OR GitHub main files zipball update
     $zipDl = Join-Path $dlDir "update.zip"
-    if ($hasReleaseUpdate -and $zipAsset) {
-        Download-Asset $zipAsset $zipDl $usedToken
-    } else {
-        $headers = @{ "User-Agent" = "SoloPlayer-Updater" }
-        if ($usedToken) { $headers["Authorization"] = "Bearer $usedToken" }
-        Invoke-WebRequest -Uri "https://api.github.com/repos/$Owner/$Repo/zipball/$Branch" -Headers $headers -OutFile $zipDl -TimeoutSec 300 -UseBasicParsing
-    }
-
+    Download-Asset $zipAsset $zipDl $usedToken
     $extractDir = Join-Path $dlDir "extracted"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipDl, $extractDir)
@@ -275,7 +240,7 @@ foreach (`$f in @('SoloPlayer.exe', 'mpv.exe', 'SoloEditor.exe', 'ffmpeg.exe', '
 # Sync portable_config while preserving user state JSONs & caches
 `$srcCfg = Join-Path `"$srcBase`" 'portable_config'
 if (Test-Path `$srcCfg) {
-    `$preserve = @('controls_hidden.json', 'audio_mixer_profiles.json', 'seek_step.json', 'updater_config.json')
+    `$preserve = @('controls_hidden.json', 'audio_mixer_profiles.json', 'seek_step.json', 'updater_config.json', 'video_zoom_visibility.conf')
     Get-ChildItem -Path `$srcCfg -Recurse -File | ForEach-Object {
         `$rel = `$_.FullName.Substring(`$srcCfg.Length).TrimStart('\')
         if (`$rel -like 'cache\*' -or `$rel -like 'watch_later\*') { return }

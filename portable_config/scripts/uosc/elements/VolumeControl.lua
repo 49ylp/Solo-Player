@@ -35,6 +35,7 @@ function VolumeControl:on_coordinates()
 		bx = math.max(round(self.ax + mute_w + gap + 8), self.bx - pad_right),
 		by = self.by,
 	}
+	if self.id == 'volume_control' then Elements:maybe('zoom_control', 'update_dimensions') end
 end
 
 function VolumeControl:set_volume(volume)
@@ -114,6 +115,16 @@ function VolumeControl:render()
 		end)
 	end)
 
+	local icon = state.mute and 'volume_off' or (state.volume or 0) <= 0 and 'volume_mute'
+		or (state.volume or 0) <= 60 and 'volume_down' or 'volume_up'
+	local max_vol = (type(state.volume_max) == 'number' and state.volume_max > 0) and state.volume_max or 100
+	local volume = state.volume or 0
+	local tip = state.mute and 'Muted' or (tostring(round(volume)) .. '%')
+	local fraction = state.mute and 0 or clamp(0, volume / max_vol, 1)
+	return self:draw_slider(visibility, icon, state.mute, tip, fraction, max_vol > 100 and 100 / max_vol)
+end
+
+function VolumeControl:draw_slider(visibility, icon, icon_dimmed, tip, frac, reference)
 	local ass = assdraw.ass_new()
 	local is_hover = self.proximity_raw <= 0
 
@@ -126,33 +137,16 @@ function VolumeControl:render()
 		})
 	end
 
-	-- Tooltip on hover or drag
-	if is_hover or self.pressed then
-		local tip = state.mute and 'Muted' or (tostring(round(state.volume or 0)) .. '%')
-		ass:tooltip(self, tip)
-	end
+	if is_hover or self.pressed then ass:tooltip(self, tip) end
 
-	-- Mute icon on the left
-	local icon_name = 'volume_up'
-	if state.mute then
-		icon_name = 'volume_off'
-	elseif (state.volume or 0) <= 0 then
-		icon_name = 'volume_mute'
-	elseif (state.volume or 0) <= 60 then
-		icon_name = 'volume_down'
-	end
 	local mute_cx = round((self.mute_rect.ax + self.mute_rect.bx) / 2)
 	local mute_cy = round((self.mute_rect.ay + self.mute_rect.by) / 2)
-	ass:icon(mute_cx, mute_cy, round(self.height * 0.66), icon_name, {
-		color = state.mute and fg or fgt,
-		opacity = visibility * (state.mute and 0.7 or 1),
+	ass:icon(mute_cx, mute_cy, round(self.height * 0.66), icon, {
+		color = icon_dimmed and fg or fgt,
+		opacity = visibility * (icon_dimmed and 0.7 or 1),
 		align = 5,
 	})
 
-	-- Compact horizontal slider track on the right
-	local max_vol = (type(state.volume_max) == 'number' and state.volume_max > 0) and state.volume_max or 100
-	local vol = state.mute and 0 or clamp(0, state.volume or 0, max_vol)
-	local frac = vol / max_vol
 	local track_ax = self.slider_rect.ax
 	local track_bx = self.slider_rect.bx
 	local track_w = track_bx - track_ax
@@ -170,8 +164,8 @@ function VolumeControl:render()
 	})
 
 	-- 100% reference tick when volume_max > 100
-	if max_vol > 100 then
-		local mark_x = round(track_ax + track_w * (100 / max_vol))
+	if reference then
+		local mark_x = round(track_ax + track_w * reference)
 		ass:rect(mark_x - 1, track_ay - round(2 * state.scale), mark_x + 1, track_by + round(2 * state.scale), {
 			color = fgt,
 			opacity = visibility * 0.35,
@@ -200,3 +194,5 @@ function VolumeControl:render()
 end
 
 return VolumeControl
+
+

@@ -20,6 +20,7 @@ namespace SoloEditor.Services
         private StreamReader _reader;
         private readonly System.Collections.Concurrent.BlockingCollection<object[]> _commands =
             new System.Collections.Concurrent.BlockingCollection<object[]>();
+        private bool _hasViewportZoom;
         private double _commandedSpeed = 1;
         private string _previewVideoFilter = "";
         private string _previewAudioSignature;
@@ -62,6 +63,11 @@ namespace SoloEditor.Services
                 pipePath,
                 TimeFormat.Invariant(Math.Max(0, startTimeSec)),
                 filePath);
+
+            string zoomScript = MediaProbeService.FindToolPath(@"portable_config\scripts\video_zoom.lua");
+            _hasViewportZoom = File.Exists(zoomScript);
+            if (_hasViewportZoom)
+                args = "--script=\"" + zoomScript + "\" --script-opts=video_zoom-preview=yes " + args;
 
             var psi = new ProcessStartInfo
             {
@@ -251,12 +257,39 @@ namespace SoloEditor.Services
         }
 
         private double _previewZoom;
+        private double _previewPanX;
+        private double _previewPanY;
         public void SetAnimatedZoom(double percent)
         {
-            double value = Math.Log(Math.Max(100, percent) / 100, 2);
-            if (Math.Abs(value - _previewZoom) < 0.0005) return;
-            _previewZoom = value;
-            SendCommand("set_property", "video-zoom", value);
+            SetVideoZoomAndPan(Math.Max(100, percent) / 100.0, 0, 0);
+        }
+
+        public void SetVideoZoomAndPan(double scaleFactor, double offsetXNorm, double offsetYNorm)
+        {
+            double s = Math.Max(0.05, scaleFactor);
+            double value = Math.Log(s, 2.0);
+            double px = offsetXNorm / s;
+            double py = offsetYNorm / s;
+            if (Math.Abs(value - _previewZoom) >= 0.0002)
+            {
+                _previewZoom = value;
+                SendCommand("set_property", _hasViewportZoom ? "user-data/solo-editor-clip-zoom" : "video-zoom", value);
+            }
+            if (Math.Abs(px - _previewPanX) >= 0.0002 || Math.Abs(py - _previewPanY) >= 0.0002)
+            {
+                _previewPanX = px;
+                _previewPanY = py;
+                if (_hasViewportZoom)
+                {
+                    SendCommand("set_property", "user-data/solo-editor-clip-pan",
+                        new Dictionary<string, object> { { "x", px }, { "y", py } });
+                }
+                else
+                {
+                    SendCommand("set_property", "video-pan-x", px);
+                    SendCommand("set_property", "video-pan-y", py);
+                }
+            }
         }
 
         public void ApplyVideoFilter(string graph, bool refreshPausedFrame = false)

@@ -27,6 +27,28 @@ local state = {
     installing = false,
 }
 
+local toast_overlay = mp.create_osd_overlay("ass-events")
+toast_overlay.res_x = 1280
+toast_overlay.res_y = 720
+local toast_timer = nil
+
+local function show_small_toast(text, duration)
+    if toast_timer then
+        toast_timer:kill()
+        toast_timer = nil
+    end
+    local safe = tostring(text or ""):gsub("[{}\\]", "")
+    toast_overlay.data = string.format(
+        "{\\an9\\pos(1260,54)\\fs18\\fnInter\\b1\\bord1.8\\shad0.8\\1c&HF1F3F9&\\3c&H170F0D&\\4c&H80000000&\\q2}%s",
+        safe
+    )
+    toast_overlay:update()
+    toast_timer = mp.add_timeout(duration or 3.0, function()
+        toast_overlay:remove()
+        toast_timer = nil
+    end)
+end
+
 local function load_config()
     if not CONFIG_FILE then return end
     local f = io.open(CONFIG_FILE, "r")
@@ -244,6 +266,7 @@ local function install_update(from_auto)
     end)
 end
 
+local last_update_notice
 local function check_updates(silent)
     if state.checking or state.installing then return end
     state.checking = true
@@ -298,23 +321,21 @@ local function check_updates(silent)
         refresh_menu_if_open()
 
         if state.status == "update_available" then
-            local msg_text = "Update available on GitHub!"
-            if state.commit_message ~= "" then
-                msg_text = msg_text .. "\n" .. state.commit_message
-            end
-            mp.osd_message(msg_text, 4.5)
-
             if state.auto_update then
+                show_small_toast("Auto-Update: Installing update...", 3.0)
                 mp.add_timeout(0.8, function()
                     install_update(true)
                 end)
+            elseif not silent or parsed.remote_release_updated ~= last_update_notice then
+                last_update_notice = parsed.remote_release_updated
+                show_small_toast("Solo Player update available", 2.5)
             end
         elseif state.status == "up_to_date" and not silent then
-            mp.osd_message("Solo Player is up to date.", 2.5)
+            show_small_toast("Solo Player is up to date.", 2.2)
         elseif state.status == "auth_required" and not silent then
-            mp.osd_message("GitHub repository is private. Make it public or set token in Updater menu.", 4.0)
+            show_small_toast("GitHub repo is private (Set token in Updater menu).", 3.0)
         elseif state.status == "error" and not silent then
-            mp.osd_message("Update error: " .. tostring(state.error_message), 3.0)
+            show_small_toast("Update error: " .. tostring(state.error_message), 3.0)
         end
     end)
 end

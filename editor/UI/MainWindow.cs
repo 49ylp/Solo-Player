@@ -292,7 +292,7 @@ namespace SoloEditor.UI
             Grid.SetRow(timelinePanel, 3);
             root.Children.Add(timelinePanel);
 
-            _lblCutStatus = DarkTheme.MakeLabel("Split applies to every layer at the playhead. Ctrl+click to split only selected layers.", true, 11);
+            _lblCutStatus = DarkTheme.MakeLabel("Split applies to the selected layers and linked audio, or every layer when nothing is selected.", true, 11);
             _lblCutStatus.Margin = new Thickness(14, 0, 14, 0);
             _lblCutStatus.TextTrimming = TextTrimming.CharacterEllipsis;
             Grid.SetRow(_lblCutStatus, 4);
@@ -1005,7 +1005,7 @@ namespace SoloEditor.UI
             var sclRow = new Grid { Margin = new Thickness(0, 4, 0, 6) };
             sclRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             sclRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
-            _sldClipScale = DarkTheme.MakeSlider(100, 250, 100, 2);
+            _sldClipScale = DarkTheme.MakeSlider(10, 400, 100, 1);
             _lblClipScale = DarkTheme.MakeLabel("100%", false, 11.5, true);
             _sldClipScale.PreviewMouseLeftButtonDown += (s, e) => PushUndoSnapshot();
             _sldClipScale.ValueChanged += (s, e) =>
@@ -1559,9 +1559,15 @@ namespace SoloEditor.UI
                 }
             }
             UpdatePreviewTime(Math.Min(position, active.TimelineEnd));
-            if (active.Transform != null && active.Transform.IsAnimated) QueueLayerPreview();
-            if (_mpv != null && active.ZoomKeys != null && active.ZoomKeys.Count > 0)
-                _mpv.SetAnimatedZoom(_chkPreviewEdits.IsChecked == true ? active.ZoomAt(_currentTimelineTime) : 100);
+            if (active.Transform != null && active.Transform.IsAnimated)
+            {
+                if (CanUseGpuPreview(active, _currentTimelineTime)) ApplyPreviewVideo(false);
+                else QueueLayerPreview();
+            }
+            else if (_mpv != null && active.ZoomKeys != null && active.ZoomKeys.Count > 0)
+            {
+                ApplyPreviewVideo(false);
+            }
         }
 
         private void UpdatePreviewTime(double timelineSec)
@@ -1606,8 +1612,29 @@ namespace SoloEditor.UI
             if (!changesFile) ApplyPreviewAudio();
         }
 
+        private static bool CanUseGpuPreview(VideoClipItem clip, double at)
+        {
+            if (clip == null) return true;
+            var t = clip.Transform == null ? null : clip.Transform.At(clip.SourceStart + (at - clip.TimelineStart) * clip.Speed);
+            if (t == null) return true;
+            return Math.Abs(t.ScaleX - t.ScaleY) < 0.002 &&
+                   Math.Abs(t.Rotation) < 0.01 &&
+                   Math.Abs(t.Opacity - 1.0) < 0.002 &&
+                   Math.Abs(t.AnchorX - 0.5) < 0.002 &&
+                   Math.Abs(t.AnchorY - 0.5) < 0.002;
+        }
+
         private void QueueLayerPreview()
         {
+            if (_mpv != null && _project != null)
+            {
+                var clip = _chkPreviewEdits.IsChecked == true ? FindClipById(_activePreviewClipId) : null;
+                if (CanUseGpuPreview(clip, _currentTimelineTime))
+                {
+                    ApplyPreviewVideo(false);
+                    return;
+                }
+            }
             if (!_layerPreviewTimer.IsEnabled) _layerPreviewTimer.Start();
         }
 
@@ -1615,9 +1642,27 @@ namespace SoloEditor.UI
         {
             if (_mpv == null || _project == null) return;
             var clip = _chkPreviewEdits.IsChecked == true ? FindClipById(_activePreviewClipId) : null;
+            if (clip == null)
+            {
+                _mpv.ApplyVideoFilter("", false);
+                _mpv.SetVideoZoomAndPan(1.0, 0, 0);
+                return;
+            }
+
+            if (CanUseGpuPreview(clip, _currentTimelineTime))
+            {
+                var t = clip.Transform == null
+                    ? new LayerTransform()
+                    : clip.Transform.At(clip.SourceStart + (_currentTimelineTime - clip.TimelineStart) * clip.Speed);
+                double totalScale = t.UniformScale * t.ScaleX * (clip.ScalePercent / 100.0) * (clip.ZoomAt(_currentTimelineTime) / 100.0);
+                _mpv.ApplyVideoFilter("", false);
+                _mpv.SetVideoZoomAndPan(totalScale, t.OffsetX, t.OffsetY);
+                return;
+            }
+
             _mpv.ApplyVideoFilter(LayerTransformFilter.Preview(clip,
                 Math.Max(2, _project.Source.Width), Math.Max(2, _project.Source.Height), _currentTimelineTime), refreshPausedFrame);
-            _mpv.SetAnimatedZoom(clip == null ? 100 : clip.ZoomAt(_currentTimelineTime));
+            _mpv.SetVideoZoomAndPan(clip.ZoomAt(_currentTimelineTime) / 100.0, 0, 0);
         }
 
         private void ApplyPreviewAudio()
@@ -1859,8 +1904,14 @@ namespace SoloEditor.UI
             double at = _currentTimelineTime;
             var selected = forceAll ? null : _timeline.SelectedIds;
             var videos = _project.Clips.Where(c => SplitTarget(selected, c.Id, at, c.TimelineStart, c.TimelineEnd, c.Speed)).ToList();
-            var audio = _project.Source.AudioTracks.SelectMany(t => t.Clips)
-                .Where(c => SplitTarget(selected, c.Id, at, c.TimelineStart, c.TimelineEnd, c.Speed)).ToList();
+            var audio = _project.Source.AudioTracks.SelectMany(tr => tr.Clips
+                .Where(c =>
+                    SplitTarget(selected, c.Id, at, c.TimelineStart, c.TimelineEnd, c.Speed) ||
+                    (videos.Any(vc => vc.VideoTrack == tr.VideoTrack &&
+                                      c.TimelineEnd > vc.TimelineStart + 0.001 &&
+                                      c.TimelineStart < vc.TimelineEnd - 0.001) &&
+                     SplitTarget(null, c.Id, at, c.TimelineStart, c.TimelineEnd, c.Speed))))
+                .GroupBy(c => c.Id).Select(g => g.First()).ToList();
             var overlays = _project.Texts.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id)
                 .Concat(_project.Images.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id))
                 .Concat(_project.Blurs.Where(t => SplitTarget(selected, t.Id, at, t.StartSec, t.EndSec)).Select(t => t.Id))
@@ -2095,9 +2146,10 @@ namespace SoloEditor.UI
                 return;
             }
 
-            var clip = _project != null ? _project.FindClipAtTimelineTime(_currentTimelineTime) : null;
-            if (clip == null) clip = GetTargetSelectedClip();
+            var clip = FindClipById(_timeline.SelectedId) ?? (_project == null ? null : _project.FindClipAtTimelineTime(_currentTimelineTime));
             if (clip == null) return;
+            double origStart = clip.TimelineStart;
+            double origEnd = clip.TimelineEnd;
             double offset = _currentTimelineTime - clip.TimelineStart;
             if (offset <= 0.05) return;
             double newSrcStart = clip.SourceStart + offset * clip.Speed;
@@ -2106,11 +2158,28 @@ namespace SoloEditor.UI
             double deltaTl = (newSrcStart - clip.SourceStart) / clip.Speed;
             clip.SourceStart = Math.Max(0, newSrcStart);
             clip.TimelineStart += deltaTl;
+            foreach (var tr in _project.Source.AudioTracks.Where(t => t.VideoTrack == clip.VideoTrack))
+            {
+                foreach (var ac in tr.Clips)
+                {
+                    if (ac.TimelineEnd > origStart + 0.001 && ac.TimelineStart < origEnd - 0.001 &&
+                        _currentTimelineTime > ac.TimelineStart + 0.05 && _currentTimelineTime < ac.TimelineEnd - 0.15)
+                    {
+                        double aOff = _currentTimelineTime - ac.TimelineStart;
+                        double aNewSrc = ac.SourceStart + aOff * ac.Speed;
+                        if (aNewSrc >= ac.SourceEnd - 0.15) aNewSrc = ac.SourceEnd - 0.15;
+                        double aDeltaTl = (aNewSrc - ac.SourceStart) / ac.Speed;
+                        ac.SourceStart = Math.Max(0, aNewSrc);
+                        ac.TimelineStart += aDeltaTl;
+                    }
+                }
+                _project.RecalculateAudioTrackLayout(tr);
+            }
             _project.RecalculateClipLayout();
             _currentTimelineTime = clip.TimelineStart;
             RefreshAllLists();
             SeekTimelineTo(_currentTimelineTime);
-            _lblCutStatus.Text = "Trimmed clip start!";
+            _lblCutStatus.Text = "Trimmed clip & audio start!";
             _lblCutStatus.Foreground = DarkTheme.Success;
         }
 
@@ -2132,19 +2201,37 @@ namespace SoloEditor.UI
                 return;
             }
 
-            var clip = _project != null ? _project.FindClipAtTimelineTime(_currentTimelineTime) : null;
-            if (clip == null) clip = GetTargetSelectedClip();
+            var clip = FindClipById(_timeline.SelectedId) ?? (_project == null ? null : _project.FindClipAtTimelineTime(_currentTimelineTime));
             if (clip == null) return;
+            double origStart = clip.TimelineStart;
+            double origEnd = clip.TimelineEnd;
             double offset = _currentTimelineTime - clip.TimelineStart;
             if (offset < 0.2) return;
             double newSrcEnd = clip.SourceStart + offset * clip.Speed;
             if (newSrcEnd <= clip.SourceStart + 0.2) newSrcEnd = clip.SourceStart + 0.2;
             PushUndoSnapshot();
-            clip.SourceEnd = Math.Min(_project.Source.DurationSec, newSrcEnd);
+            double clipMaxDur = clip.MediaDuration > 0 ? clip.MediaDuration : _project.Source.DurationSec;
+            clip.SourceEnd = Math.Min(clipMaxDur, newSrcEnd);
+            foreach (var tr in _project.Source.AudioTracks.Where(t => t.VideoTrack == clip.VideoTrack))
+            {
+                foreach (var ac in tr.Clips)
+                {
+                    if (ac.TimelineEnd > origStart + 0.001 && ac.TimelineStart < origEnd - 0.001 &&
+                        _currentTimelineTime > ac.TimelineStart + 0.15 && _currentTimelineTime < ac.TimelineEnd - 0.05)
+                    {
+                        double aOff = _currentTimelineTime - ac.TimelineStart;
+                        double aNewEnd = ac.SourceStart + aOff * ac.Speed;
+                        if (aNewEnd <= ac.SourceStart + 0.15) aNewEnd = ac.SourceStart + 0.15;
+                        double aMaxDur = ac.MediaDuration > 0 ? ac.MediaDuration : clipMaxDur;
+                        ac.SourceEnd = Math.Min(aMaxDur, aNewEnd);
+                    }
+                }
+                _project.RecalculateAudioTrackLayout(tr);
+            }
             _project.RecalculateClipLayout();
             if (_currentTimelineTime > clip.TimelineEnd) _currentTimelineTime = Math.Max(0, clip.TimelineEnd - 0.05);
             RefreshAllLists();
-            _lblCutStatus.Text = "Trimmed clip end!";
+            _lblCutStatus.Text = "Trimmed clip & audio end!";
             _lblCutStatus.Foreground = DarkTheme.Success;
         }
 

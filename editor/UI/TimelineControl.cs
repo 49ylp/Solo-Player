@@ -51,6 +51,7 @@ namespace SoloEditor.UI
         private readonly HashSet<string> _expandedProperties = new HashSet<string>();
         private readonly HashSet<int> _hiddenAudioGroups = new HashSet<int>();
         private readonly Dictionary<AudioClipItem, double> _linkedAudioStarts = new Dictionary<AudioClipItem, double>();
+        private readonly Dictionary<AudioClipItem, double[]> _linkedAudioBounds = new Dictionary<AudioClipItem, double[]>();
         private double _linkedMinDelta, _linkedMaxDelta;
         private readonly StackPanel _layerStack;
         private readonly Canvas _tracksCanvas;
@@ -1865,9 +1866,10 @@ namespace SoloEditor.UI
                 _origEndSec = clip.SourceEnd;
                 _origTimelineStart = clip.TimelineStart;
                 _linkedAudioStarts.Clear();
+                _linkedAudioBounds.Clear();
                 _linkedMinDelta = double.NegativeInfinity;
                 _linkedMaxDelta = double.PositiveInfinity;
-                if (_dragKind == "clip_move" && !_expandedVideoTracks.Contains(clip.VideoTrack))
+                if (!_expandedVideoTracks.Contains(clip.VideoTrack))
                     CaptureLinkedAudio(clip);
                 _dragMoved = false;
                 _tracksCanvas.CaptureMouse();
@@ -2262,6 +2264,19 @@ namespace SoloEditor.UI
                     double clampedDelta = Math.Max(minDelta, Math.Min(maxDelta, deltaTimeline));
                     clip.TimelineStart = _origTimelineStart + clampedDelta;
                     clip.SourceStart = _origStartSec + clampedDelta * clip.Speed;
+                    foreach (var kv in _linkedAudioBounds)
+                    {
+                        var ac = kv.Key;
+                        double acOrigTl = kv.Value[0], acOrigSrcS = kv.Value[1], acOrigSrcE = kv.Value[2];
+                        if (Math.Abs(acOrigTl - _origTimelineStart) < 0.15)
+                        {
+                            double aMin = -acOrigSrcS / ac.Speed;
+                            double aMax = ((acOrigSrcE - acOrigSrcS) - 0.15) / ac.Speed;
+                            double d = Math.Max(aMin, Math.Min(aMax, clampedDelta));
+                            ac.TimelineStart = acOrigTl + d;
+                            ac.SourceStart = acOrigSrcS + d * ac.Speed;
+                        }
+                    }
                     _project.RecalculateClipLayout();
                     Redraw();
                 }
@@ -2274,6 +2289,20 @@ namespace SoloEditor.UI
                     double maxDelta = Math.Min((dur - _origEndSec) / clip.Speed, maxTlEnd - origTlEnd);
                     double clampedDelta = Math.Max(minDelta, Math.Min(maxDelta, deltaTimeline));
                     clip.SourceEnd = _origEndSec + clampedDelta * clip.Speed;
+                    foreach (var kv in _linkedAudioBounds)
+                    {
+                        var ac = kv.Key;
+                        double acOrigTl = kv.Value[0], acOrigSrcS = kv.Value[1], acOrigSrcE = kv.Value[2];
+                        double acOrigTlEnd = acOrigTl + (acOrigSrcE - acOrigSrcS) / ac.Speed;
+                        double aDur = ac.MediaDuration > 0 ? ac.MediaDuration : dur;
+                        if (Math.Abs(acOrigTlEnd - origTlEnd) < 0.15)
+                        {
+                            double aMin = -((acOrigSrcE - acOrigSrcS) - 0.15) / ac.Speed;
+                            double aMax = (aDur - acOrigSrcE) / ac.Speed;
+                            double d = Math.Max(aMin, Math.Min(aMax, clampedDelta));
+                            ac.SourceEnd = acOrigSrcE + d * ac.Speed;
+                        }
+                    }
                     _project.RecalculateClipLayout();
                     Redraw();
                 }
@@ -2418,6 +2447,7 @@ namespace SoloEditor.UI
                 foreach (var clip in linked)
                 {
                     _linkedAudioStarts.Add(clip, clip.TimelineStart);
+                    _linkedAudioBounds[clip] = new[] { clip.TimelineStart, clip.SourceStart, clip.SourceEnd };
                     _linkedMinDelta = Math.Max(_linkedMinDelta, -clip.TimelineStart);
                     foreach (var other in track.Clips.Except(linked))
                     {
@@ -2442,6 +2472,7 @@ namespace SoloEditor.UI
                 _dragKind = null;
                 _dragTarget = null;
                 _linkedAudioStarts.Clear();
+                _linkedAudioBounds.Clear();
                 if (_rulerCanvas.IsMouseCaptured) _rulerCanvas.ReleaseMouseCapture();
                 if (_tracksCanvas.IsMouseCaptured) _tracksCanvas.ReleaseMouseCapture();
                 if (wasEdit && LayersModified != null) LayersModified();

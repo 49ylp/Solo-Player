@@ -11,13 +11,13 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
-OutputDir=F:\Binji Player
+OutputDir=..
 OutputBaseFilename=Solo-Player-Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
-SetupIconFile=F:\Binji Player\installer\icon.ico
+SetupIconFile=..\installer\icon.ico
 UninstallDisplayIcon={app}\installer\icon.ico
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64
@@ -33,14 +33,14 @@ Name: "contextmenu"; Description: "Add 'Play with Solo Player' to right-click co
 Name: "fileassoc"; Description: "Associate with common media formats (MP4, MKV, AVI, etc.)"; GroupDescription: "File Associations:"
 
 [Files]
-Source: "F:\Binji Player\mpv.exe"; DestDir: "{app}"; DestName: "SoloPlayer.exe"; Flags: ignoreversion
-Source: "F:\Binji Player\SoloEditor.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\Binji Player\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\Binji Player\d3dcompiler_43.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\Binji Player\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\Binji Player\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "F:\Binji Player\installer\icon.ico"; DestDir: "{app}\installer"; Flags: ignoreversion
-Source: "F:\Binji Player\portable_config\*"; DestDir: "{app}\portable_config"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "cache\shader_*,watch_later\*"
+Source: "..\mpv.exe"; DestDir: "{app}"; DestName: "SoloPlayer.exe"; Flags: ignoreversion
+Source: "..\SoloEditor.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\d3dcompiler_43.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\installer\icon.ico"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "..\portable_config\*"; DestDir: "{app}\portable_config"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "cache\shader_*,watch_later\*,script-opts\updater_config.json,script-opts\audio_mixer_profiles.json"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\installer\icon.ico"
